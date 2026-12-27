@@ -98,13 +98,31 @@ pub fn goal_headline(goal: &str, pace: f64) -> String {
     }
 }
 
-/// Mirrors the core rule: gaining muscle with a target below the current weight.
-pub fn is_recomposition(goal: &str, target: &str, weight: &str) -> bool {
-    goal == "gain"
-        && matches!(
-            (parse_decimal_text(target), parse_decimal_text(weight)),
-            (Some(target), Some(weight)) if target < weight
-        )
+/// Kilos over a gain target that still count as reached; mirrors the core margin.
+pub const TARGET_MARGIN_KG: f64 = 2.0;
+
+/// What "Ganar músculo" means for a weight and target; mirrors the core rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GainPhase {
+    Surplus,
+    AtTarget,
+    Recomposition,
+}
+
+pub fn gain_phase(target: Option<f64>, weight: f64) -> GainPhase {
+    match target.map(|target| weight - target) {
+        Some(over) if over > TARGET_MARGIN_KG + 1e-6 => GainPhase::Recomposition,
+        Some(over) if over >= 0.0 => GainPhase::AtTarget,
+        _ => GainPhase::Surplus,
+    }
+}
+
+/// Phase of an unsaved form; `None` unless the goal is gaining muscle.
+pub fn form_gain_phase(goal: &str, target: &str, weight: &str) -> Option<GainPhase> {
+    (goal == "gain").then(|| match parse_decimal_text(weight) {
+        Some(weight) => gain_phase(parse_decimal_text(target), weight),
+        None => GainPhase::Surplus,
+    })
 }
 
 /// Daily macro line: consumed, plus the target when there is a plan.
@@ -409,6 +427,16 @@ pub fn goal_progress_line(
     let Some(target) = target_weight else {
         return "Sin peso objetivo".into();
     };
+    if goal == "gain"
+        && current_weight - target >= 0.05
+        && gain_phase(Some(target), current_weight) == GainPhase::AtTarget
+    {
+        return format!(
+            "Objetivo {} kg · dentro del margen de {} kg",
+            fmt_decimal(target, 1),
+            fmt_decimal(TARGET_MARGIN_KG, 1)
+        );
+    }
     let remaining = match goal {
         "lose" => (current_weight - target).max(0.0),
         _ => (target - current_weight).abs(),
@@ -4391,21 +4419,24 @@ mod tests {
     }
 
     #[test]
-    fn recomposition_needs_gain_and_a_lower_valid_target() {
-        assert!(is_recomposition("gain", "90", "112"));
-        assert!(is_recomposition("gain", " 89,9 ", "90,0"));
-        for (goal, target, weight) in [
-            ("gain", "112", "112"),
-            ("gain", "120", "112"),
-            ("gain", "", "112"),
-            ("gain", "90", ""),
-            ("gain", "abc", "112"),
-            ("gain", "-inf", "112"),
-            ("lose", "90", "112"),
-            ("maintain", "90", "112"),
+    fn gain_form_has_three_phases() {
+        use GainPhase::*;
+        for (target, weight, phase) in [
+            ("75", "74,9", Surplus),
+            ("75", "75", AtTarget),
+            ("75", "77", AtTarget),
+            ("75,1", "77,1", AtTarget),
+            ("75", "77,1", Recomposition),
+            (" 89,9 ", "112", Recomposition),
+            ("", "112", Surplus),
+            ("90", "", Surplus),
+            ("abc", "112", Surplus),
+            ("-inf", "112", Surplus),
         ] {
-            assert!(!is_recomposition(goal, target, weight), "{goal} {target:?} {weight:?}");
+            assert_eq!(form_gain_phase("gain", target, weight), Some(phase), "{target:?} {weight:?}");
         }
+        assert_eq!(form_gain_phase("lose", "75", "90"), None);
+        assert_eq!(form_gain_phase("maintain", "75", "90"), None);
     }
 
     #[test]
@@ -4615,10 +4646,18 @@ mod tests {
         );
         assert_eq!(goal_progress_line(None, 88.7, "lose", None), "Sin peso objetivo");
         assert_eq!(
-            goal_progress_line(Some(90.0), 112.0, "gain", Some(35.6)),
-            "Objetivo 90 kg · faltan 22 kg (≈ 36 semanas)",
+            goal_progress_line(Some(90.0), 112.0, "gain", None),
+            "Objetivo 90 kg · faltan 22 kg",
             "recomposition is not an already reached target"
         );
+        for (weight, line) in [
+            (75.0, "Objetivo 75 kg · lo alcanzaste"),
+            (76.5, "Objetivo 75 kg · dentro del margen de 2 kg"),
+            (77.0, "Objetivo 75 kg · dentro del margen de 2 kg"),
+            (77.1, "Objetivo 75 kg · faltan 2,1 kg"),
+        ] {
+            assert_eq!(goal_progress_line(Some(75.0), weight, "gain", Some(0.0)), line);
+        }
         assert_eq!(
             goal_progress_line(Some(75.0), 70.0, "gain", Some(10.0)),
             "Objetivo 75 kg · faltan 5 kg (≈ 10 semanas)"

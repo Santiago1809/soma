@@ -23,7 +23,7 @@ use bridge::{
 };
 use dialog::{AddFoodDialog, AddFoodDialogCopy, ConfirmDialog, ConfirmDialogCopy};
 use logic::{
-    DEFICIT_BLOCKED, is_recomposition, macro_text,
+    DEFICIT_BLOCKED, GainPhase, form_gain_phase, macro_text,
     ConfirmReason, NavStack, NavState, PopDecision, RoutineGuard, RoutinePrefs, ScreenKind,
     adaptive_basis_line, adjusted_note, append_draft_items, breakdown_rows, can_start_back, chart_layout, choose_meal_photo, confirm_can_open, first_photo,
     confirm_copy as confirm_copy_for, confirm_request_is_valid, decide_popstate, detail_macros,
@@ -5477,8 +5477,21 @@ fn PhotoView(ctx: Ctx) -> AnyView {
     .into_any()
 }
 
-fn is_recomposition_form(f: &BodyForm) -> bool {
-    is_recomposition(&f.goal, &f.target, &f.weight)
+fn body_gain_phase(f: &BodyForm) -> Option<GainPhase> {
+    form_gain_phase(&f.goal, &f.target, &f.weight)
+}
+
+/// Replaces the pace selector in the two phases that ignore the chosen pace.
+fn no_pace_help(f: &BodyForm) -> Option<&'static str> {
+    match body_gain_phase(f)? {
+        GainPhase::Surplus => None,
+        GainPhase::AtTarget => Some(
+            "Ya llegaste a tu objetivo: por ahora mantienes tu peso. Para seguir ganando, sube tu peso objetivo.",
+        ),
+        GainPhase::Recomposition => Some(
+            "Pesas más que tu objetivo: sôma fija el ritmo según cuánto te falta. Para ganar peso, sube tu peso objetivo.",
+        ),
+    }
 }
 
 fn plan_card_sub(o: &PlanOverviewDto) -> String {
@@ -5487,6 +5500,7 @@ fn plan_card_sub(o: &PlanOverviewDto) -> String {
         (Some(_), Some(plan)) if plan.recomposition => {
             "Recomposición: bajar grasa y ganar músculo".into()
         }
+        (Some(_), Some(plan)) if plan.at_target => "Ganar músculo · objetivo alcanzado, mantienes".into(),
         (Some(p), Some(_)) => plan_goal_summary(&p.goal, p.pace_kg_per_week),
         (Some(_), None) => "Falta una medición para calcular tu meta".into(),
         (None, _) => "Sin plan: meta provisional".into(),
@@ -6836,10 +6850,14 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
             && ctx.body_initial.with(|initial| !body_form_dirty(initial, &f));
         if blocked {
             DEFICIT_BLOCKED.into()
-        } else if is_recomposition_form(&f) {
-            "Recomposición: sôma fija el ritmo para bajar grasa mientras ganas músculo".into()
         } else {
-            goal_headline(&f.goal, f.pace)
+            match body_gain_phase(&f) {
+                Some(GainPhase::Recomposition) => {
+                    "Recomposición: sôma fija el ritmo para bajar grasa mientras ganas músculo".into()
+                }
+                Some(GainPhase::AtTarget) => "Llegaste a tu objetivo: mantienes tu peso".into(),
+                _ => goal_headline(&f.goal, f.pace),
+            }
         }
     };
     let activity_change = move |ev: web_sys::Event| {
@@ -6858,7 +6876,11 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
         ctx.overview.with(|o| {
             o.plan.as_ref().map(|p| {
                 breakdown_rows(
-                    if p.recomposition { "lose" } else { &p.goal },
+                    match (p.recomposition, p.at_target) {
+                        (true, _) => "lose",
+                        (_, true) => "maintain",
+                        _ => &p.goal,
+                    },
                     p.bmr_kcal,
                     p.activity_factor,
                     p.tdee_formula,
@@ -6993,7 +7015,8 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
                         {seg_button(ctx, "Ganar músculo", |f| f.goal == "gain", |f| f.goal = "gain".into(), |_| false)}
                     </div>
                 </div>
-                <div class="field" hidden=move || ctx.body.with(is_recomposition_form)>
+                {move || ctx.body.with(no_pace_help).map(|msg| view! { <div class="field"><p class="help gain-phase" role="status">{msg}</p></div> })}
+                <div class="field" hidden=move || ctx.body.with(|f| no_pace_help(f).is_some())>
                     <span id="pace-label" class="field-label">"¿Qué tan rápido?"</span>
                     <div class="seg seg-words" role="radiogroup" aria-labelledby="pace-label">
                         {seg_button(ctx, "Suave", |f| f.pace == 0.25, |f| f.pace = 0.25, is_maintain)}

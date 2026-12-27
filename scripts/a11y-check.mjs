@@ -498,6 +498,7 @@ function mockScript() {
         waist_to_height_category: 'elevated',
         body_fat_percent: 22.4,
         recomposition: false,
+        at_target: false,
         deficit_blocked: false,
         protein_g: 135,
         carbs_g: 221,
@@ -509,7 +510,13 @@ function mockScript() {
       Object.assign(overview.profile, { goal: 'gain', target_weight_kg: 75 });
       Object.assign(overview.plan, {
         goal: 'gain', recomposition: true, target_kcal: 2170, applied_daily_adjustment_kcal: -542.5,
-        protein_g: 135, carbs_g: 272, fat_g: 60,
+        protein_g: 135, carbs_g: 272, fat_g: 60, weeks_to_target: null,
+      });
+    }
+    if (scenario === 'ganar-en-objetivo') {
+      Object.assign(overview.profile, { goal: 'gain', target_weight_kg: 81 });
+      Object.assign(overview.plan, {
+        goal: 'gain', at_target: true, target_kcal: 2710, applied_daily_adjustment_kcal: 0, weeks_to_target: 0,
       });
     }
     if (scenario === 'deficit-bloqueado') {
@@ -4209,6 +4216,7 @@ async function main() {
           headline: document.querySelector('.balance .of')?.textContent.trim(),
           paceVisible: !!pace && pace.getClientRects().length > 0,
           hip: !!document.getElementById('hip'),
+          phase: document.querySelector('.gain-phase')?.textContent.trim() || '',
           text: document.querySelector('main')?.textContent || '',
         };
       })()`);
@@ -4235,11 +4243,17 @@ async function main() {
       expect(s.headline.startsWith('Recomposición: sôma fija el ritmo'), `encabezado: ${s.headline}`);
       expect(s.text.includes('Déficit diario'), 'no aparece «Déficit diario»');
       expect(!s.hip, 'cadera visible para hombre');
+      expect(s.phase.startsWith('Pesas más que tu objetivo'), `texto de recomposición: ${s.phase}`);
       await fits('Mi plan recomposición');
       await check(`Mi plan recomposición ${width}`);
       await fill('#target', '95');
       s = await planState();
-      expect(s.paceVisible && s.headline === 'Para ganar 0,5 kg por semana', `objetivo mayor: ${s.headline}`);
+      expect(s.paceVisible && !s.phase && s.headline === 'Para ganar 0,5 kg por semana', `objetivo mayor: ${s.headline}`);
+      for (const [target, expected] of [['82,5', 'Llegaste'], ['80,5', 'Llegaste'], ['80,4', 'Recomposición']]) {
+        await fill('#target', target);
+        s = await planState();
+        expect(!s.paceVisible && s.headline.startsWith(expected), `objetivo ${target}: ${s.headline}`);
+      }
       await fill('#target', '70,5');
       s = await planState();
       expect(!s.paceVisible && s.headline.startsWith('Recomposición'), `objetivo menor: ${s.headline}`);
@@ -4259,6 +4273,22 @@ async function main() {
       await waitH1('Progreso');
       const progress = await evaluate(`document.querySelector('main')?.textContent || ''`);
       expect(progress.includes('faltan 7,5 kg') && !progress.includes('lo alcanzaste'), 'Progreso da por alcanzado el objetivo');
+
+      await load('ganar-en-objetivo');
+      await waitH1('Hoy');
+      settings = await openPlan();
+      expect(settings.includes('objetivo alcanzado, mantienes'), 'Ajustes no dice que mantiene');
+      s = await planState();
+      expect(!s.paceVisible && s.headline === 'Llegaste a tu objetivo: mantienes tu peso', `en objetivo: ${s.headline}`);
+      expect(s.phase.startsWith('Ya llegaste a tu objetivo'), `texto en objetivo: ${s.phase}`);
+      expect(s.text.includes('Balance diario') && !s.text.includes('Superávit'), 'desglose en objetivo incorrecto');
+      await fits('Mi plan en objetivo');
+      await check(`Mi plan ganar en objetivo ${width}`);
+      await clickText('Volver a Ajustes');
+      await waitH1('Ajustes');
+      await clickText('Ver progreso');
+      await waitH1('Progreso');
+      expect((await evaluate(`document.querySelector('main')?.textContent || ''`)).includes('dentro del margen de 2 kg'), 'Progreso no nombra el margen');
 
       await load('deficit-bloqueado');
       await waitH1('Hoy');

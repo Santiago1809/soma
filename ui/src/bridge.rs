@@ -128,6 +128,8 @@ pub struct PersonalPlanDto {
     #[serde(default)]
     pub recomposition: bool,
     #[serde(default)]
+    pub at_target: bool,
+    #[serde(default)]
     pub deficit_blocked: bool,
     #[serde(default)]
     pub protein_g: f64,
