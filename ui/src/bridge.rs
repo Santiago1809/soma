@@ -56,6 +56,36 @@ pub struct MealDto {
     pub totals: NutrientsDto,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MacroRangeDto {
+    #[serde(default)]
+    pub min_g: f64,
+    #[serde(default)]
+    pub goal_g: f64,
+    #[serde(default)]
+    pub max_g: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MacroRangesDto {
+    #[serde(default)]
+    pub protein: MacroRangeDto,
+    #[serde(default)]
+    pub fat: MacroRangeDto,
+    #[serde(default)]
+    pub carbs: MacroRangeDto,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MacroStatusesDto {
+    #[serde(default)]
+    pub protein: String,
+    #[serde(default)]
+    pub fat: String,
+    #[serde(default)]
+    pub carbs: String,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct TodayDto {
     pub goal_kcal: f64,
@@ -72,6 +102,10 @@ pub struct TodayDto {
     #[serde(default)]
     pub free_ai_active: bool,
     pub meals: Vec<MealDto>,
+    #[serde(default)]
+    pub macro_ranges: Option<MacroRangesDto>,
+    #[serde(default)]
+    pub macro_statuses: Option<MacroStatusesDto>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -137,6 +171,12 @@ pub struct PersonalPlanDto {
     pub carbs_g: f64,
     #[serde(default)]
     pub fat_g: f64,
+    #[serde(default)]
+    pub protein_reference_kg: f64,
+    #[serde(default)]
+    pub protein_reference_is_target: bool,
+    #[serde(default)]
+    pub macro_ranges: MacroRangesDto,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

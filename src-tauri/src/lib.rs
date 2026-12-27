@@ -29,7 +29,10 @@ use calorias_core::product_image::{fetch_product_image, is_valid_product_image_u
 use calorias_core::barcode_decode::{DecodeError, decode_barcode_image as decode_barcode_bytes};
 use calorias_core::domain::{FoodItem, Meal, Nutrients};
 use calorias_core::history::{HistoryRange, HistoryReport, build_history, filter_measurements_range};
-use calorias_core::plan::{Measurement, Profile, summarize_progress};
+use calorias_core::plan::{
+    MacroRanges, MacroStatuses, Measurement, Profile, macro_statuses as macro_status_texts,
+    summarize_progress,
+};
 use calorias_core::adapters::AiRecognizer;
 use calorias_core::recognition::{AiProvider, LabelReading, RecognizeError};
 use calorias_core::routine::{RoutinePreferences, RoutineRecord};
@@ -225,6 +228,8 @@ struct TodayDto {
     free_ai_available: bool,
     free_ai_active: bool,
     meals: Vec<MealDto>,
+    macro_ranges: Option<MacroRanges>,
+    macro_statuses: Option<MacroStatuses>,
 }
 
 #[derive(Serialize)]
@@ -791,6 +796,15 @@ async fn load_today(
                     }
                 })
                 .collect();
+            let macro_ranges = overview.plan.as_ref().map(|plan| plan.macro_ranges);
+            let macro_statuses = overview.plan.as_ref().map(|plan| {
+                macro_status_texts(
+                    &plan.macro_ranges,
+                    summary.consumed.protein_g,
+                    summary.consumed.fat_g,
+                    summary.consumed.carbs_g,
+                )
+            });
             let dto = TodayDto {
                 date: payload.date.clone(),
                 goal_kcal,
@@ -803,6 +817,8 @@ async fn load_today(
                 free_ai_available,
                 free_ai_active: false,
                 meals,
+                macro_ranges,
+                macro_statuses,
             };
             let widget_summary = Some(widget::build_summary(
                 &payload.date,
