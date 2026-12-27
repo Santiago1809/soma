@@ -4377,6 +4377,7 @@ async function main() {
           expect(first.body === body, `body: ${first.body}`);
           expect(first.hasButton, 'falta el botón Entendido');
           expect(!first.wide, 'desborde horizontal con el aviso');
+          await check(`Hoy ${scenario} ${width}`);
           await clickText('Entendido');
           await sleep(200);
           const after = await evaluate(`(() => {
