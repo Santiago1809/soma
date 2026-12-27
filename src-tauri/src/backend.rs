@@ -15,8 +15,8 @@ use calorias_core::barcode::{
 };
 use calorias_core::domain::{FoodItem, Nutrients, PortionUnit};
 use calorias_core::plan::{
-    DailyIntake, Measurement, PersonalPlan, PlanError, Profile, ProgressSummary, calculate_plan,
-    calculate_plan_with_adaptive, summarize_progress,
+    DailyIntake, GainPhase, Measurement, PersonalPlan, PlanError, Profile, ProgressSummary,
+    calculate_plan, calculate_plan_with_adaptive, summarize_progress,
 };
 use calorias_core::recognition::{
     AiModelOption, AiProvider, RecognizeError, is_compatible_model,
@@ -386,6 +386,8 @@ pub struct PlanOverviewDto {
     pub progress: Option<ProgressSummary>,
     pub plan: Option<PersonalPlan>,
     pub fallback_goal_kcal: f64,
+    #[serde(default)]
+    pub phase_notice: Option<GainPhase>,
 }
 
 
@@ -733,6 +735,7 @@ pub fn build_plan_overview(
     fallback_goal_kcal: f64,
     daily_intake: &[DailyIntake],
     adaptive: bool,
+    previous_phase: Option<GainPhase>,
 ) -> PlanOverviewDto {
     measurements.sort_by(|a, b| a.date.cmp(&b.date));
     let latest_measurement = measurements.last().cloned();
@@ -746,6 +749,7 @@ pub fn build_plan_overview(
                 &measurements,
                 daily_intake,
                 adaptive,
+                previous_phase,
             )
             .ok()
         }
@@ -758,6 +762,7 @@ pub fn build_plan_overview(
         progress,
         plan,
         fallback_goal_kcal,
+        phase_notice: None,
     }
 }
 
@@ -1049,12 +1054,21 @@ pub fn build_routine_state(
     api_key: Option<&str>,
     profile: Option<Profile>,
     measurements: Vec<Measurement>,
+    previous_phase: Option<GainPhase>,
 ) -> Result<RoutineStateDto, String> {
     if !is_valid_date(today) {
         return Err("Fecha inválida.".into());
     }
     let (record, corrupt_message) = map_stored_routine_result(load_result)?;
-    let overview = build_plan_overview(profile, measurements, today, DEFAULT_GOAL_KCAL, &[], true);
+    let overview = build_plan_overview(
+        profile,
+        measurements,
+        today,
+        DEFAULT_GOAL_KCAL,
+        &[],
+        true,
+        previous_phase,
+    );
     let can_generate = overview.profile.is_some()
         && overview.latest_measurement.is_some()
         && overview.plan.is_some();
@@ -1085,12 +1099,21 @@ pub fn build_routine_request(
     profile: Option<Profile>,
     measurements: Vec<Measurement>,
     preferences: &RoutinePreferences,
+    previous_phase: Option<GainPhase>,
 ) -> Result<RoutineRequest, AnalyzeError> {
     if !is_valid_date(today) {
         return Err(AnalyzeError::new("validation", "Fecha inválida."));
     }
     let preferences = validate_routine_preferences(preferences)?;
-    let overview = build_plan_overview(profile, measurements, today, DEFAULT_GOAL_KCAL, &[], true);
+    let overview = build_plan_overview(
+        profile,
+        measurements,
+        today,
+        DEFAULT_GOAL_KCAL,
+        &[],
+        true,
+        previous_phase,
+    );
     let (Some(profile), Some(latest), Some(plan)) = (
         overview.profile,
         overview.latest_measurement,
@@ -1132,7 +1155,7 @@ pub fn build_routine_generation(
         ));
     }
     let api_key = crate::secrets::SecretKey::new(api_key.map(str::trim).unwrap_or_default());
-    let request = build_routine_request(today, profile, measurements, preferences)?;
+    let request = build_routine_request(today, profile, measurements, preferences, None)?;
     Ok(RoutineGeneration {
         request,
         api_key,
@@ -1542,18 +1565,18 @@ mod tests {
         let profile = plan_profile();
         let measurement = plan_measurement("2026-01-01", 80.0);
 
-        let empty = build_plan_overview(None, vec![], "2026-01-01", 2000.0, &[], true);
+        let empty = build_plan_overview(None, vec![], "2026-01-01", 2000.0, &[], true, None);
         assert!(empty.plan.is_none());
         assert!(empty.progress.is_none());
         assert_eq!(empty.latest_measurement, None);
         assert_eq!(empty.fallback_goal_kcal, 2000.0);
 
-        let profile_only = build_plan_overview(Some(profile.clone()), vec![], "2026-01-01", 2000.0, &[], true);
+        let profile_only = build_plan_overview(Some(profile.clone()), vec![], "2026-01-01", 2000.0, &[], true, None);
         assert!(profile_only.plan.is_none());
         assert_eq!(profile_only.profile, Some(profile.clone()));
 
         let measurement_only =
-            build_plan_overview(None, vec![measurement.clone()], "2026-01-01", 1800.0, &[], true);
+            build_plan_overview(None, vec![measurement.clone()], "2026-01-01", 1800.0, &[], true, None);
         assert!(measurement_only.plan.is_none());
         assert_eq!(measurement_only.latest_measurement, Some(measurement.clone()));
 
@@ -1564,6 +1587,7 @@ mod tests {
             1800.0,
             &[],
             true,
+            None,
         );
         let plan = overview.plan.expect("plan should be calculated");
         assert_eq!(plan.target_kcal, 2210.0);
@@ -1582,6 +1606,7 @@ mod tests {
             2000.0,
             &[],
             true,
+            None,
         );
         assert_eq!(overview.measurements, vec![first.clone(), last.clone()]);
         assert_eq!(overview.latest_measurement, Some(last));
@@ -1632,6 +1657,7 @@ mod tests {
             2000.0,
             &[],
             true,
+            None,
         );
         assert_eq!(
             effective_goal_kcal(2000.0, overview.plan.as_ref()),
@@ -1779,7 +1805,7 @@ mod tests {
         let profile = plan_profile();
         let measurement = plan_measurement("2026-01-01", 80.0);
 
-        let empty = build_routine_state("2026-01-01", Ok(None), None, None, vec![]).unwrap();
+        let empty = build_routine_state("2026-01-01", Ok(None), None, None, vec![], None).unwrap();
         assert_eq!(empty.record, None);
         assert_eq!(empty.preferences, RoutinePreferences::default());
         assert_eq!(empty.corrupt_message, None);
@@ -1787,7 +1813,7 @@ mod tests {
         assert!(!empty.can_generate);
 
         let key_only =
-            build_routine_state("2026-01-01", Ok(None), Some("  AIza  "), None, vec![]).unwrap();
+            build_routine_state("2026-01-01", Ok(None), Some("  AIza  "), None, vec![], None).unwrap();
         assert!(key_only.has_api_key);
         assert!(!key_only.can_generate);
 
@@ -1797,6 +1823,7 @@ mod tests {
             Some("k"),
             Some(profile.clone()),
             vec![],
+            None,
         )
         .unwrap();
         assert!(!profile_only.can_generate);
@@ -1807,6 +1834,7 @@ mod tests {
             Some("k"),
             None,
             vec![measurement.clone()],
+            None,
         )
         .unwrap();
         assert!(!measurement_only.can_generate);
@@ -1817,6 +1845,7 @@ mod tests {
             Some("k"),
             Some(profile.clone()),
             vec![measurement.clone()],
+            None,
         )
         .unwrap();
         assert!(ready.can_generate);
@@ -1835,6 +1864,7 @@ mod tests {
             Some("k"),
             Some(profile.clone()),
             vec![measurement.clone()],
+            None,
         )
         .unwrap();
         assert!(loaded.record.is_some());
@@ -1849,6 +1879,7 @@ mod tests {
             Some("k"),
             Some(profile.clone()),
             vec![measurement.clone()],
+            None,
         )
         .unwrap();
         assert_eq!(corrupt.record, None);
@@ -1863,6 +1894,7 @@ mod tests {
             Some("k"),
             Some(profile.clone()),
             vec![measurement.clone()],
+            None,
         )
         .unwrap();
         assert_eq!(invalid_row.record, None);
@@ -1874,11 +1906,12 @@ mod tests {
             Some("k"),
             Some(profile),
             vec![measurement],
+            None,
         )
         .unwrap_err();
         assert!(other_err.contains("No pude acceder al registro local"));
 
-        let bad_date = build_routine_state("2026-13-01", Ok(None), None, None, vec![]).unwrap_err();
+        let bad_date = build_routine_state("2026-13-01", Ok(None), None, None, vec![], None).unwrap_err();
         assert_eq!(bad_date, "Fecha inválida.");
     }
 
@@ -2378,6 +2411,7 @@ mod tests {
             Some("k"),
             None,
             vec![],
+            None,
         )
         .unwrap();
         assert_eq!(loaded.record, Some(RoutineRecordDto::from(&record)));
@@ -2914,6 +2948,7 @@ mod tests {
             2000.0,
             &intake,
             false,
+            None,
         );
         assert_eq!(off.plan.unwrap(), base);
 
@@ -2924,6 +2959,7 @@ mod tests {
             2000.0,
             &intake,
             true,
+            None,
         );
         let plan = on.plan.unwrap();
         assert_ne!(plan.tdee_kcal, base.tdee_kcal);

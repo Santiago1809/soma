@@ -113,6 +113,9 @@ pub fn summary_for_log(
             .map_err(|err| format!("No pude leer los ajustes del widget: {err}"))?
             .as_deref(),
     );
+    let previous_phase = log
+        .usable_gain_phase(profile.as_ref())
+        .map_err(|err| format!("No pude leer el estado de ganancia del widget: {err}"))?;
     let overview = build_plan_overview(
         profile,
         measurements,
@@ -120,6 +123,7 @@ pub fn summary_for_log(
         fallback_goal,
         &intake,
         adaptive,
+        previous_phase,
     );
     let goal_kcal = effective_goal_kcal(fallback_goal, overview.plan.as_ref());
     let daily = log

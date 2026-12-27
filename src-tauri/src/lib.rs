@@ -686,6 +686,9 @@ fn plan_overview_for(
     let measurements = log.list_measurements().map_err(store_err)?;
     let intake = log.intake_by_day().map_err(store_err)?;
     let adaptive = stored_adaptive(log.get_setting("adaptive").map_err(store_err)?.as_deref());
+    let previous_phase = log
+        .usable_gain_phase(profile.as_ref())
+        .map_err(store_err)?;
     Ok(build_plan_overview(
         profile,
         measurements,
@@ -693,6 +696,7 @@ fn plan_overview_for(
         fallback_goal,
         &intake,
         adaptive,
+        previous_phase,
     ))
 }
 
@@ -700,10 +704,14 @@ fn record_daily_goal(
     log: &mut MealLog,
     date: &str,
     fallback_goal: f64,
-    overview: &PlanOverviewDto,
+    overview: &mut PlanOverviewDto,
 ) -> Result<(), String> {
     let goal_kcal = effective_goal_kcal(fallback_goal, overview.plan.as_ref());
-    log.record_goal(date, goal_kcal).map_err(store_err)
+    log.record_goal(date, goal_kcal).map_err(store_err)?;
+    log.record_gain_phase(overview.profile.as_ref(), overview.plan.as_ref())
+        .map_err(store_err)?;
+    overview.phase_notice = log.pending_gain_phase_notice().map_err(store_err)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -725,9 +733,10 @@ async fn load_today(
                 log.get_setting("goal_kcal").map_err(store_err)?.as_deref(),
             );
             let profile = log.load_profile().ok().flatten();
-            let overview = plan_overview_for(&log, profile.clone(), &payload.date, fallback_goal)?;
+            let mut overview =
+                plan_overview_for(&log, profile.clone(), &payload.date, fallback_goal)?;
             let goal_kcal = effective_goal_kcal(fallback_goal, overview.plan.as_ref());
-            record_daily_goal(&mut log, &payload.date, fallback_goal, &overview)?;
+            record_daily_goal(&mut log, &payload.date, fallback_goal, &mut overview)?;
             let has_plan = overview.plan.is_some();
             let raw_provider = log
                 .get_setting(PROVIDER_SETTING)
@@ -1058,8 +1067,8 @@ fn overview_after_write(
         Some(profile) => Some(profile),
         None => log.load_profile().ok().flatten(),
     };
-    let overview = plan_overview_for(log, profile, today, fallback)?;
-    record_daily_goal(log, today, fallback, &overview)?;
+    let mut overview = plan_overview_for(log, profile, today, fallback)?;
+    record_daily_goal(log, today, fallback, &mut overview)?;
     Ok(overview)
 }
 
@@ -1076,6 +1085,15 @@ fn load_plan_overview(
     drop(log);
     state.cloud.kick();
     Ok(overview)
+}
+
+#[tauri::command]
+fn dismiss_phase_notice(state: State<'_, AppState>) -> Result<(), String> {
+    let mut log = state.log.lock().map_err(|_| lock_err())?;
+    log.dismiss_gain_phase_notice().map_err(store_err)?;
+    drop(log);
+    state.cloud.kick();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1186,7 +1204,7 @@ async fn load_routine(
         };
         let free_ai_available = state.free_ai.available(saved_provider.as_deref());
         let has_owned = owned_key_present(state.vault.as_ref());
-        let (routine_result, provider, profile, measurements) = {
+        let (routine_result, provider, profile, measurements, previous_phase) = {
             let log = state.log.lock().map_err(|_| lock_err())?;
             let routine_result = log.load_routine();
             let provider = resolve_effective_provider(
@@ -1196,7 +1214,8 @@ async fn load_routine(
             );
             let profile = log.load_profile().ok().flatten();
             let measurements = log.list_measurements().map_err(store_err)?;
-            (routine_result, provider, profile, measurements)
+            let previous_phase = log.usable_gain_phase(profile.as_ref()).map_err(store_err)?;
+            (routine_result, provider, profile, measurements, previous_phase)
         };
         let present = if provider == AiProvider::Soma {
             state.free_ai.session_usable()
@@ -1209,6 +1228,7 @@ async fn load_routine(
             if present { Some("present") } else { None },
             profile,
             measurements,
+            previous_phase,
         )
     })
     .await
@@ -1223,7 +1243,7 @@ async fn generate_routine(
     let app_state = app.clone();
     let generation = tokio::task::spawn_blocking(move || {
         let state = app_state.state::<AppState>();
-        let (profile, measurements) = {
+        let (profile, measurements, previous_phase) = {
             let log = state
                 .log
                 .lock()
@@ -1232,13 +1252,17 @@ async fn generate_routine(
             let measurements = log
                 .list_measurements()
                 .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
-            (profile, measurements)
+            let previous_phase = log
+                .usable_gain_phase(profile.as_ref())
+                .map_err(|err| AnalyzeError::new("store", store_err(err)))?;
+            (profile, measurements, previous_phase)
         };
         let request = build_routine_request(
             &payload.today,
             profile,
             measurements,
             &payload.preferences,
+            previous_phase,
         )?;
         Ok::<_, AnalyzeError>((request, payload.preferences))
     })
@@ -2313,6 +2337,7 @@ pub fn run() {
             save_photo,
             share_photo,
             load_plan_overview,
+            dismiss_phase_notice,
             load_history,
             load_weight_series,
             save_plan,
@@ -2904,6 +2929,72 @@ mod s31_settings_tests {
             err.message,
             "No pude leer tu clave guardada. Escríbela de nuevo en Ajustes."
         );
+    }
+
+    #[test]
+    fn gain_phase_hysteresis_matches_across_hoy_history_widget_and_routine() {
+        use calorias_core::plan::{ActivityLevel, GainPhase, Goal, Measurement, Profile, Sex};
+        let db = TempDb::new("gain-hysteresis");
+        let mut log = open_log(&db);
+        let profile = Profile {
+            sex: Sex::Male,
+            birth_date: "1996-01-01".into(),
+            height_cm: 180.0,
+            activity_level: ActivityLevel::Moderate,
+            goal: Goal::Gain,
+            pace_kg_per_week: 0.5,
+            target_weight_kg: Some(75.0),
+        };
+        let today = "2026-01-10";
+        log.save_profile(&profile).unwrap();
+        log.upsert_measurement(&Measurement {
+            date: today.into(),
+            weight_kg: 76.0,
+            waist_cm: None,
+            neck_cm: None,
+            hip_cm: None,
+        })
+        .unwrap();
+
+        for (stored, expected_phase) in [
+            ("recomposition", GainPhase::Recomposition),
+            ("maintain", GainPhase::Maintain),
+        ] {
+            log.set_setting(
+                "gain_phase",
+                &format!(r#"{{"target_kg":75.0,"phase":"{stored}","notice":null}}"#),
+            )
+            .unwrap();
+            let mut overview = plan_overview_for(&log, Some(profile.clone()), today, 2000.0).unwrap();
+            record_daily_goal(&mut log, today, 2000.0, &mut overview).unwrap();
+            let plan = overview.plan.as_ref().expect("plan");
+            assert_eq!(plan.gain_phase, Some(expected_phase));
+            let target = plan.target_kcal;
+            // Hoy/history both call plan_overview_for; widget and routine read the same stored phase.
+            assert_eq!(
+                plan_overview_for(&log, Some(profile.clone()), today, 2000.0)
+                    .unwrap()
+                    .plan
+                    .unwrap()
+                    .target_kcal,
+                target
+            );
+            assert_eq!(
+                widget::summary_for_log(&log, today, 1).unwrap().goal_kcal as f64,
+                target
+            );
+            let previous = log.usable_gain_phase(Some(&profile)).unwrap();
+            assert_eq!(previous, Some(expected_phase));
+            let request = build_routine_request(
+                today,
+                Some(profile.clone()),
+                log.list_measurements().unwrap(),
+                &RoutinePreferences::default(),
+                previous,
+            )
+            .unwrap();
+            assert_eq!(request.plan.target_kcal, target);
+        }
     }
 }
 
