@@ -369,6 +369,33 @@ function mockScript() {
       },
     ];
 
+    const defaultMacroRanges = {
+      protein: { min_g: 135, goal_g: 135, max_g: 180 },
+      fat: { min_g: 42, goal_g: 53, max_g: 74 },
+      carbs: { min_g: 199, goal_g: 221, max_g: 243 },
+    };
+    const defaultMacroStatuses = { protein: 'faltan 80 g', fat: 'faltan 12 g', carbs: 'quedan 131 g' };
+    const zeroMacroStatuses = { protein: 'faltan 135 g', fat: 'faltan 42 g', carbs: 'quedan 221 g' };
+    const overMacroStatuses = { protein: 'faltan 5 g', fat: '16 g sobre tu rango', carbs: '37 g sobre tu rango' };
+    const recomposicionMacroRanges = {
+      protein: { min_g: 135, goal_g: 135, max_g: 180 },
+      fat: { min_g: 48, goal_g: 60, max_g: 84 },
+      carbs: { min_g: 245, goal_g: 272, max_g: 299 },
+    };
+    const recomposicionMacroStatuses = { protein: 'faltan 80 g', fat: 'faltan 18 g', carbs: 'quedan 182 g' };
+    const s52MacroRanges = {
+      protein: { min_g: 162, goal_g: 162, max_g: 216 },
+      fat: { min_g: 60, goal_g: 75, max_g: 105 },
+      carbs: { min_g: 312, goal_g: 347, max_g: 382 },
+    };
+    const s52Meal = (totals) => [{
+      id: 7,
+      eaten_at_unix: now - 3600,
+      photo: null,
+      items: [{ name: 'Comida completa', grams: 500, unit: 'g', nutrients: totals }],
+      totals,
+    }];
+
     function todayFor() {
       const base = {
         goal_kcal: 2000,
@@ -377,6 +404,8 @@ function mockScript() {
         has_api_key: true,
         has_plan: true,
         meals: defaultMeals,
+        macro_ranges: defaultMacroRanges,
+        macro_statuses: defaultMacroStatuses,
       };
       if (scenario === 'vacio') {
         return {
@@ -384,6 +413,7 @@ function mockScript() {
           consumed: nut(0, 0, 0, 0),
           remaining_kcal: 2000,
           meals: [],
+          macro_statuses: zeroMacroStatuses,
         };
       }
       if (scenario === 'primera') return { ...base, has_api_key: false };
@@ -401,6 +431,40 @@ function mockScript() {
           ...base,
           consumed: nut(2500, 130, 280, 90),
           remaining_kcal: -500,
+          macro_statuses: overMacroStatuses,
+        };
+      }
+      if (scenario === 'recomposicion') {
+        return {
+          ...base,
+          goal_kcal: 2170,
+          remaining_kcal: 1305,
+          macro_ranges: recomposicionMacroRanges,
+          macro_statuses: recomposicionMacroStatuses,
+        };
+      }
+      if (scenario === 's52-normal') {
+        const totals = nut(2530, 100, 420, 50);
+        return {
+          ...base,
+          goal_kcal: 2710,
+          consumed: totals,
+          remaining_kcal: 180,
+          meals: s52Meal(totals),
+          macro_ranges: s52MacroRanges,
+          macro_statuses: { protein: 'faltan 62 g', fat: 'faltan 10 g', carbs: '38 g sobre tu rango' },
+        };
+      }
+      if (scenario === 's52-over') {
+        const totals = nut(3125, 165, 380, 105);
+        return {
+          ...base,
+          goal_kcal: 2710,
+          consumed: totals,
+          remaining_kcal: -415,
+          meals: s52Meal(totals),
+          macro_ranges: s52MacroRanges,
+          macro_statuses: { protein: 'meta cumplida', fat: 'en tu rango', carbs: 'en tu rango' },
         };
       }
       if (scenario === 'free-ai-closed') {
@@ -503,6 +567,9 @@ function mockScript() {
         protein_g: 135,
         carbs_g: 221,
         fat_g: 53,
+        protein_reference_kg: 75,
+        protein_reference_is_target: true,
+        macro_ranges: defaultMacroRanges,
       },
       fallback_goal_kcal: 2000,
       phase_notice: null,
@@ -513,6 +580,20 @@ function mockScript() {
         goal: 'gain', gain_phase: 'recomposition', target_kcal: 2170,
         applied_daily_adjustment_kcal: -542.5, trend_weight_kg: 82.5,
         protein_g: 135, carbs_g: 272, fat_g: 60, weeks_to_target: null,
+        macro_ranges: recomposicionMacroRanges,
+      });
+    }
+    if (scenario === 's52-normal' || scenario === 's52-over') {
+      Object.assign(overview.plan, {
+        target_kcal: 2710, protein_g: 162, carbs_g: 347, fat_g: 75,
+        protein_reference_kg: 90, protein_reference_is_target: true,
+        macro_ranges: s52MacroRanges,
+      });
+    }
+    if (scenario === 's52-peso-actual') {
+      overview.profile.target_weight_kg = 85;
+      Object.assign(overview.plan, {
+        protein_reference_kg: 82.5, protein_reference_is_target: false,
       });
     }
     if (scenario === 'ganar-en-objetivo') {
@@ -4268,8 +4349,11 @@ async function main() {
 
       await load('recomposicion');
       await waitH1('Hoy');
-      const macros = await evaluate(`document.querySelector('.macros')?.textContent || ''`);
-      expect(/Proteína \d+ \/ 135 g.*Carbos \d+ \/ 272 g.*Grasa \d+ \/ 60 g/.test(macros), `macros: ${macros}`);
+      const macros = await evaluate(`Array.from(document.querySelectorAll('.macro-bars .macro')).map((m) => (m.textContent || '').replace(/\\s+/g, ' ').trim())`);
+      expect(macros.length === 3, `macro bars: ${JSON.stringify(macros)}`);
+      expect(macros[0]?.includes('Proteína 55 g') && macros[0]?.includes('faltan 80 g') && macros[0]?.includes('Meta 135 g · referencia 180 g'), `proteína: ${macros[0]}`);
+      expect(macros[1]?.includes('Carbos 90 g') && macros[1]?.includes('quedan 182 g') && macros[1]?.includes('Meta 272 g · rango 245 a 299 g'), `carbos: ${macros[1]}`);
+      expect(macros[2]?.includes('Grasa 30 g') && macros[2]?.includes('faltan 18 g') && macros[2]?.includes('Meta 60 g · rango 48 a 84 g'), `grasa: ${macros[2]}`);
       await fits('Hoy');
       await check(`Hoy metas de macros ${width}`);
       let settings = await openPlan();
@@ -4403,6 +4487,217 @@ async function main() {
           }
         }
       }
+    }
+
+    // ---------- S52: velocímetro de calorías, barras de macros y Mi plan ----------
+    {
+      const widths = [320, 394, 411, 427];
+      const scenarios = {
+        's52-normal': {
+          label: 'Te quedan hoy',
+          figure: '180',
+          subtitle: 'Llevas 2.530 de 2.710 kcal',
+          aria: ['Te quedan hoy', '180', '2.530', '2.710'],
+          names: ['Proteína 100 g', 'Carbos 420 g', 'Grasa 50 g'],
+          states: ['faltan 62 g', '38 g sobre tu rango', 'faltan 10 g'],
+          notes: [
+            'Meta 162 g · referencia 216 g',
+            'Meta 347 g · rango 312 a 382 g',
+            'Meta 75 g · rango 60 a 105 g',
+          ],
+          over: false,
+        },
+        's52-over': {
+          label: 'Te pasaste',
+          figure: '415',
+          subtitle: 'Llevas 3.125 de 2.710 kcal',
+          aria: ['Te pasaste', '415', '3.125', '2.710'],
+          names: ['Proteína 165 g', 'Carbos 380 g', 'Grasa 105 g'],
+          states: ['meta cumplida', 'en tu rango', 'en tu rango'],
+          notes: [
+            'Meta 162 g · referencia 216 g',
+            'Meta 347 g · rango 312 a 382 g',
+            'Meta 75 g · rango 60 a 105 g',
+          ],
+          over: true,
+        },
+      };
+      const parseRgb = (value) => {
+        const parts = (value.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
+        return parts.length === 3 ? parts : [255, 255, 255];
+      };
+      const luminance = (rgb) => {
+        const c = rgb.map((v) => {
+          const x = v / 255;
+          return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+        });
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+      };
+      const contrast = (fg, bg) => {
+        const a = luminance(parseRgb(fg));
+        const b = luminance(parseRgb(bg));
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      };
+      const ground = 'rgb(13, 13, 13)';
+      const danger = 'rgb(255, 107, 94)';
+      const rootLabel = rootFont ? ` fuente ${rootFont}` : '';
+      for (const width of widths) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 2, mobile: true });
+        for (const [scenario, expected] of Object.entries(scenarios)) {
+          const issues = [];
+          const expect = (ok, text) => { if (!ok) issues.push(text); };
+          await load(scenario);
+          await waitH1('Hoy');
+          const state = await evaluate(`(() => {
+            const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+            const gauge = document.querySelector('.kgauge');
+            const gaugeRect = gauge.getBoundingClientRect();
+            const kText = gauge.querySelector('.k-text');
+            const kTextRect = kText.getBoundingClientRect();
+            const children = ['.label', '.k-figure', '.unit'].map((sel) => {
+              const el = gauge.querySelector(sel);
+              const r = el.getBoundingClientRect();
+              return {
+                text: norm(el.textContent),
+                top: r.top, bottom: r.bottom, left: r.left, right: r.right,
+                clipped: el.scrollWidth > el.clientWidth + 1,
+              };
+            });
+            const macros = Array.from(document.querySelectorAll('.macro-bars .macro')).map((m) => {
+              const name = m.querySelector('.m-name');
+              const stateEl = m.querySelector('.m-state');
+              const noteEl = m.querySelector('.m-note');
+              const range = document.createRange();
+              range.selectNodeContents(name);
+              const tops = Array.from(range.getClientRects()).filter((r) => r.width > 0).map((r) => Math.round(r.top));
+              const nr = name.getBoundingClientRect();
+              const sr = stateEl.getBoundingClientRect();
+              const ntr = noteEl.getBoundingClientRect();
+              const mr = m.getBoundingClientRect();
+              const overlap = !(nr.right <= sr.left + 1 || sr.right <= nr.left + 1 || nr.bottom <= sr.top + 1 || sr.bottom <= nr.top + 1);
+              return {
+                aria: m.getAttribute('aria-label') || '',
+                role: m.getAttribute('role') || '',
+                name: norm(name.textContent),
+                nameTops: new Set(tops).size,
+                state: norm(stateEl.textContent),
+                note: norm(noteEl.textContent),
+                clipped: name.scrollWidth > name.clientWidth + 1 || stateEl.scrollWidth > stateEl.clientWidth + 1 || noteEl.scrollWidth > noteEl.clientWidth + 1,
+                inside: nr.left >= mr.left - 1 && nr.right <= mr.right + 1 && sr.left >= mr.left - 1 && sr.right <= mr.right + 1 && ntr.left >= mr.left - 1 && ntr.right <= mr.right + 1 && ntr.top >= mr.top - 1 && ntr.bottom <= mr.bottom + 1,
+                overlap,
+                hiddenInner: m.querySelector('.m-head')?.getAttribute('aria-hidden') === 'true' && m.querySelector('.m-note')?.getAttribute('aria-hidden') === 'true',
+                hasSvgHidden: m.querySelector('svg')?.getAttribute('aria-hidden') === 'true' && m.querySelector('svg')?.getAttribute('focusable') === 'false',
+                stateColor: getComputedStyle(stateEl).color,
+                fill: getComputedStyle(m.querySelector('.b-fill')).fill,
+              };
+            });
+            const svgAttrs = Array.from(gauge.querySelectorAll('[stroke-dasharray], [transform]')).map((e) => (e.getAttribute('stroke-dasharray') || '') + '|' + (e.getAttribute('transform') || '')).join(';');
+            return {
+              width: window.innerWidth,
+              scrollWidth: document.documentElement.scrollWidth,
+              gaugeRole: gauge.getAttribute('role') || '',
+              gaugeAria: gauge.getAttribute('aria-label') || '',
+              gaugeOver: gauge.classList.contains('over'),
+              label: norm(gauge.querySelector('.label')?.textContent),
+              figure: norm(gauge.querySelector('.k-figure')?.textContent),
+              unit: norm(gauge.querySelector('.unit')?.textContent),
+              textHidden: kText.getAttribute('aria-hidden') === 'true',
+              svgHidden: gauge.querySelector('svg')?.getAttribute('aria-hidden') === 'true' && gauge.querySelector('svg')?.getAttribute('focusable') === 'false',
+              svgAttrs,
+              children,
+              gaugeRect: { t: gaugeRect.top, b: gaugeRect.bottom, l: gaugeRect.left, r: gaugeRect.right },
+              kTextRect: { t: kTextRect.top, b: kTextRect.bottom, l: kTextRect.left, r: kTextRect.right },
+              macros,
+              subtitle: norm(document.querySelector('.balance .of')?.textContent),
+              subtitleHidden: document.querySelector('.balance .of')?.getAttribute('aria-hidden') === 'true',
+              gaugeFill: getComputedStyle(gauge.querySelector('.k-fill')).stroke,
+              colors: {
+                state: getComputedStyle(document.querySelector('.m-state')).color,
+                name: getComputedStyle(document.querySelector('.m-name')).color,
+                note: getComputedStyle(document.querySelector('.m-note')).color,
+                label: getComputedStyle(gauge.querySelector('.label')).color,
+                unit: getComputedStyle(gauge.querySelector('.unit')).color,
+                figure: getComputedStyle(gauge.querySelector('.k-figure')).color,
+                of: getComputedStyle(document.querySelector('.balance .of')).color,
+              },
+            };
+          })()`);
+          expect(state.width === width, `ancho ${state.width} != ${width}`);
+          expect(state.scrollWidth <= state.width + 1, `desborde horizontal: ${state.scrollWidth} > ${state.width}`);
+          expect(state.gaugeRole === 'img', `role del velocímetro: ${state.gaugeRole}`);
+          for (const part of expected.aria) expect(state.gaugeAria.includes(part), `aria del velocímetro sin ${part}: ${state.gaugeAria}`);
+          expect(state.gaugeOver === expected.over, `clase over: ${state.gaugeOver}`);
+          expect(state.label === expected.label, `label: ${state.label}`);
+          expect(state.figure === expected.figure, `cifra: ${state.figure}`);
+          expect(state.unit === 'kcal', `unidad: ${state.unit}`);
+          expect(state.textHidden && state.svgHidden, 'velocímetro duplicado para TalkBack');
+          expect(!/NaN|Infinity|undefined/.test(state.svgAttrs), `SVG con valor inválido: ${state.svgAttrs}`);
+          expect(state.subtitle === expected.subtitle, `subtítulo: ${state.subtitle}`);
+          expect(state.subtitleHidden, 'subtítulo duplicado para TalkBack');
+          expect(state.children.every((c) => !c.clipped), `texto del velocímetro cortado: ${JSON.stringify(state.children)}`);
+          expect(state.kTextRect.t >= state.gaugeRect.t - 1 && state.kTextRect.b <= state.gaugeRect.b + 1 && state.kTextRect.l >= state.gaugeRect.l - 1 && state.kTextRect.r <= state.gaugeRect.r + 1, `texto del velocímetro fuera del gauge: ${JSON.stringify(state.kTextRect)} en ${JSON.stringify(state.gaugeRect)}`);
+          expect(state.children.every((c) => c.top >= state.gaugeRect.t - 1 && c.bottom <= state.gaugeRect.b + 1 && c.left >= state.gaugeRect.l - 1 && c.right <= state.gaugeRect.r + 1), 'texto del velocímetro fuera del gauge');
+          expect(state.children[0].bottom <= state.children[1].top + 1 && state.children[1].bottom <= state.children[2].top + 1, `texto del velocímetro solapado: ${JSON.stringify(state.children)}`);
+          if (expected.over) {
+            expect(state.gaugeFill === danger, `velocímetro excedido no es rojo: ${state.gaugeFill}`);
+          } else {
+            expect(state.gaugeFill !== danger, `velocímetro normal en rojo: ${state.gaugeFill}`);
+          }
+          expect(state.macros.length === 3, `barras: ${state.macros.length}`);
+          state.macros.forEach((m, index) => {
+            expect(m.role === 'img', `barra ${index} sin role img`);
+            expect(m.name === expected.names[index], `nombre ${index}: ${m.name}`);
+            expect(m.state === expected.states[index], `estado ${index}: ${m.state}`);
+            expect(m.note === expected.notes[index], `nota ${index}: ${m.note}`);
+            expect(m.nameTops === 1, `nombre y gramos partidos en ${index}: ${m.name} (${m.nameTops} líneas)`);
+            expect(!m.clipped, `texto cortado en barra ${index}`);
+            expect(m.inside && !m.overlap, `barra ${index} desborda o se solapa`);
+            expect(m.hiddenInner && m.hasSvgHidden, `barra ${index} duplicada para TalkBack`);
+            expect(m.fill !== danger && m.stateColor !== danger, `macro ${index} en rojo: ${m.fill} / ${m.stateColor}`);
+            for (const part of [expected.names[index].split(' ')[0], expected.states[index], expected.notes[index].replace('·', '').split(' ').slice(-1)[0]]) {
+              expect(m.aria.toLowerCase().includes(part.toLowerCase()), `aria de barra ${index} sin ${part}: ${m.aria}`);
+            }
+            expect(m.aria.includes(expected.names[index].match(/\d+/)[0]), `aria de barra ${index} sin consumido: ${m.aria}`);
+          });
+          for (const [name, color] of Object.entries(state.colors)) {
+            const ratio = contrast(color, ground);
+            expect(ratio >= 4.5, `contraste insuficiente ${name}: ${ratio.toFixed(2)} (${color})`);
+          }
+          await check(`S52 ${scenario} ${width}${rootLabel}`);
+          if (issues.length) {
+            failures.push({ name: `S52 ${scenario} ${width}${rootLabel}`, issues });
+            console.log(`FAIL S52 ${scenario} ${width}${rootLabel}\n     - ${issues.join('\n     - ')}`);
+          } else {
+            console.log(`OK   S52 ${scenario} ${width}${rootLabel}  velocímetro, barras, contraste y texto accesible`);
+          }
+        }
+      }
+
+      // S52 (e): Mi plan names the protein reference weight and the disclaimer.
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 394, height: 800, deviceScaleFactor: 2, mobile: true });
+      const planCopy = async (scenario, expected) => {
+        const issues = [];
+        await load(scenario);
+        await waitH1('Hoy');
+        await openSettings();
+        await waitH1('Ajustes');
+        await clickText('Editar mi plan');
+        await waitH1('Mi plan');
+        const text = await evaluate(`(document.querySelector('main')?.textContent || '').replace(/\\s+/g, ' ').trim()`);
+        if (!text.includes(expected)) issues.push(`falta en Mi plan: ${expected}`);
+        if (!text.includes('Los rangos de macros son orientativos; no reemplazan a un nutricionista.')) {
+          issues.push('falta el aviso de rangos orientativos');
+        }
+        await check(`S52 Mi plan ${scenario}${rootLabel}`);
+        if (issues.length) {
+          failures.push({ name: `S52 Mi plan ${scenario}${rootLabel}`, issues });
+          console.log(`FAIL S52 Mi plan ${scenario}${rootLabel}\n     - ${issues.join('\n     - ')}`);
+        } else {
+          console.log(`OK   S52 Mi plan ${scenario}${rootLabel}  referencia y aviso`);
+        }
+      };
+      await planCopy('s52-normal', 'Proteína calculada con 90 kg: tu peso objetivo.');
+      await planCopy('s52-peso-actual', 'Proteína calculada con 82,5 kg: tu peso actual.');
     }
 
     // ---------- S24: ajuste adaptativo apagado ----------
@@ -6551,10 +6846,10 @@ async function main() {
       await check('Hoy sin plan con comidas');
       const noPlan = await evaluate(`(() => {
         const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
-        const figure = document.querySelector('main .balance .figure')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        const figure = document.querySelector('main .balance .k-figure')?.textContent.replace(/\\s+/g, ' ').trim() || '';
         return { text, figure, rows: document.querySelectorAll('main .ledger .line').length };
       })()`);
-      if (noPlan.figure !== '1.135kcal' || noPlan.rows !== 2) {
+      if (noPlan.figure !== '1.135' || noPlan.rows !== 2) {
         issues.push(`Hoy sin plan normal: ${JSON.stringify(noPlan)}`);
       }
       for (const expected of ['Te quedan hoy', 'Llevas 865 de 2.000 kcal', 'Crea tu plan personalizado', 'Crear mi plan']) {
@@ -6565,13 +6860,13 @@ async function main() {
       await check('Hoy sin plan excedido');
       const noPlanOver = await evaluate(`(() => {
         const text = document.querySelector('main')?.textContent.replace(/\\s+/g, ' ').trim() || '';
-        const figure = document.querySelector('main .balance .figure')?.textContent.replace(/\\s+/g, ' ').trim() || '';
+        const figure = document.querySelector('main .balance .k-figure')?.textContent.replace(/\\s+/g, ' ').trim() || '';
         return { text, figure, rows: document.querySelectorAll('main .ledger .line').length };
       })()`);
-      if (noPlanOver.figure !== '500kcal' || noPlanOver.rows !== 2) {
+      if (noPlanOver.figure !== '500' || noPlanOver.rows !== 2) {
         issues.push(`Hoy sin plan excedido: ${JSON.stringify(noPlanOver)}`);
       }
-      for (const expected of ['Pasaste tu meta por', 'Llevas 2.500 de 2.000 kcal', 'Crea tu plan personalizado', 'Crear mi plan']) {
+      for (const expected of ['Te pasaste', 'Llevas 2.500 de 2.000 kcal', 'Crea tu plan personalizado', 'Crear mi plan']) {
         if (!noPlanOver.text.includes(expected)) issues.push(`falta en Hoy sin plan excedido: ${expected}`);
       }
 
