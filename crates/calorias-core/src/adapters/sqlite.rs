@@ -5,7 +5,8 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::barcode::{Barcode, CachedProduct, CachedProductImage, Product};
 use crate::domain::{DailySummary, FoodItem, Meal, Nutrients, PortionUnit};
 use crate::history::GoalEntry;
-use crate::plan::{DailyIntake, Measurement, PlanError, Profile};
+use crate::plan::{DailyIntake, GainPhase, Goal, Measurement, PersonalPlan, PlanError, Profile};
+use serde::{Deserialize, Serialize};
 use crate::routine::{RoutineError, RoutineRecord};
 use crate::routine_log::{
     ExerciseLog, ExerciseLogError, normalize_exercise_name, validate_exercise_log,
@@ -134,6 +135,16 @@ CREATE TABLE IF NOT EXISTS sync_meta (
     value TEXT NOT NULL
 );
 ";
+
+pub const GAIN_PHASE_SETTING: &str = "gain_phase";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GainPhaseState {
+    pub target_kg: f64,
+    pub phase: GainPhase,
+    #[serde(default)]
+    pub notice: Option<GainPhase>,
+}
 
 pub struct MealLog {
     pub(crate) conn: Connection,
@@ -350,6 +361,101 @@ impl MealLog {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    fn read_gain_phase_state(&self) -> Result<Option<GainPhaseState>, StoreError> {
+        let Some(json) = self.get_setting(GAIN_PHASE_SETTING)? else {
+            return Ok(None);
+        };
+        Ok(serde_json::from_str::<GainPhaseState>(&json).ok())
+    }
+
+    /// Stored phase usable for this profile; corrupt JSON, another target, or a goal that is
+    /// not gain with a target all mean "no previous phase".
+    pub fn usable_gain_phase(&self, profile: Option<&Profile>) -> Result<Option<GainPhase>, StoreError> {
+        let Some(profile) = profile else {
+            return Ok(None);
+        };
+        if profile.goal != Goal::Gain {
+            return Ok(None);
+        }
+        let Some(target) = profile.target_weight_kg else {
+            return Ok(None);
+        };
+        let Some(state) = self.read_gain_phase_state()? else {
+            return Ok(None);
+        };
+        if !state.target_kg.is_finite() || state.target_kg != target {
+            return Ok(None);
+        }
+        Ok(Some(state.phase))
+    }
+
+    /// Persists the phase of a computed plan; clears it outside gain-with-target and only
+    /// writes when the stored record changes. A transition marks a pending notice.
+    pub fn record_gain_phase(
+        &mut self,
+        profile: Option<&Profile>,
+        plan: Option<&PersonalPlan>,
+    ) -> Result<(), StoreError> {
+        let usable_context =
+            profile.is_some_and(|p| p.goal == Goal::Gain && p.target_weight_kg.is_some());
+        if !usable_context {
+            if self.get_setting(GAIN_PHASE_SETTING)?.is_some() {
+                self.conn.execute(
+                    "DELETE FROM settings WHERE key = ?1",
+                    params![GAIN_PHASE_SETTING],
+                )?;
+            }
+            return Ok(());
+        }
+        let Some(profile) = profile else { return Ok(()) };
+        let Some(target_kg) = profile.target_weight_kg else { return Ok(()) };
+        let Some(plan) = plan else { return Ok(()) };
+        let Some(phase) = plan.gain_phase else { return Ok(()) };
+        let stored = self.read_gain_phase_state()?;
+        let next = match stored {
+            Some(state) if state.target_kg.is_finite() && state.target_kg == target_kg => {
+                let notice = if state.phase == phase {
+                    state.notice
+                } else {
+                    Some(phase)
+                };
+                GainPhaseState {
+                    target_kg,
+                    phase,
+                    notice,
+                }
+            }
+            _ => GainPhaseState {
+                target_kg,
+                phase,
+                notice: None,
+            },
+        };
+        let json = serde_json::to_string(&next)?;
+        if self.get_setting(GAIN_PHASE_SETTING)?.as_deref() != Some(json.as_str()) {
+            self.set_setting(GAIN_PHASE_SETTING, &json)?;
+        }
+        Ok(())
+    }
+
+    pub fn pending_gain_phase_notice(&self) -> Result<Option<GainPhase>, StoreError> {
+        Ok(self.read_gain_phase_state()?.and_then(|state| state.notice))
+    }
+
+    pub fn dismiss_gain_phase_notice(&mut self) -> Result<(), StoreError> {
+        let Some(raw) = self.get_setting(GAIN_PHASE_SETTING)? else {
+            return Ok(());
+        };
+        let Ok(mut state) = serde_json::from_str::<GainPhaseState>(&raw) else {
+            return Ok(());
+        };
+        if state.notice.take().is_some() {
+            let json = serde_json::to_string(&state)?;
+            self.set_setting(GAIN_PHASE_SETTING, &json)?;
+        }
         Ok(())
     }
 
@@ -817,6 +923,7 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn item(name: &str, grams: f64, kcal: f64) -> FoodItem {
         FoodItem {
@@ -2333,4 +2440,143 @@ mod tests {
         assert_eq!(reopened.meals_on("2026-12-18").unwrap().len(), 1);
         let _ = std::fs::remove_file(&path);
     }
+    fn gain_test_profile(target_kg: f64) -> Profile {
+        Profile {
+            sex: crate::plan::Sex::Male,
+            birth_date: "2003-01-01".into(),
+            height_cm: 188.0,
+            activity_level: crate::plan::ActivityLevel::Moderate,
+            goal: Goal::Gain,
+            pace_kg_per_week: 0.5,
+            target_weight_kg: Some(target_kg),
+        }
+    }
+
+    fn gain_test_measurement(weight_kg: f64) -> Measurement {
+        Measurement {
+            date: "2026-01-01".into(),
+            weight_kg,
+            waist_cm: None,
+            neck_cm: None,
+            hip_cm: None,
+        }
+    }
+
+    fn gain_test_plan(
+        profile: &Profile,
+        weight_kg: f64,
+        previous: Option<GainPhase>,
+    ) -> PersonalPlan {
+        crate::plan::calculate_plan_with_adaptive(
+            profile,
+            &gain_test_measurement(weight_kg),
+            "2026-01-01",
+            &[],
+            &[],
+            false,
+            previous,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn gain_phase_resets_on_target_or_goal_change_and_corrupt_json() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        let profile = gain_test_profile(75.0);
+        let plan = gain_test_plan(&profile, 82.0, None);
+        log.record_gain_phase(Some(&profile), Some(&plan)).unwrap();
+        assert_eq!(log.usable_gain_phase(Some(&profile)).unwrap(), Some(GainPhase::Recomposition));
+        assert_eq!(log.pending_gain_phase_notice().unwrap(), None);
+
+        // A different target (exact comparison) ignores the stored state.
+        let other_target = gain_test_profile(75.000_000_1);
+        assert_eq!(log.usable_gain_phase(Some(&other_target)).unwrap(), None);
+        // Goal not gain or no target ignores and record clears.
+        let mut lose = profile.clone();
+        lose.goal = Goal::Lose;
+        lose.target_weight_kg = Some(75.0);
+        assert_eq!(log.usable_gain_phase(Some(&lose)).unwrap(), None);
+        let lose_plan = crate::plan::calculate_plan(&lose, &gain_test_measurement(82.0), "2026-01-01").unwrap();
+        log.record_gain_phase(Some(&lose), Some(&lose_plan)).unwrap();
+        assert_eq!(log.get_setting(GAIN_PHASE_SETTING).unwrap(), None);
+
+        // Changing target resets the state and its notice.
+        let profile_new = gain_test_profile(76.0);
+        let plan_new = gain_test_plan(&profile_new, 76.0, None);
+        log.record_gain_phase(Some(&profile_new), Some(&plan_new)).unwrap();
+        assert_eq!(log.usable_gain_phase(Some(&profile_new)).unwrap(), Some(GainPhase::Maintain));
+        assert_eq!(log.pending_gain_phase_notice().unwrap(), None);
+        // No target clears too.
+        let mut no_target = profile_new.clone();
+        no_target.target_weight_kg = None;
+        log.record_gain_phase(Some(&no_target), None).unwrap();
+        assert_eq!(log.get_setting(GAIN_PHASE_SETTING).unwrap(), None);
+
+        // Corrupt JSON means no state and no error; recording overwrites it with no notice.
+        log.set_setting(GAIN_PHASE_SETTING, "{not valid json").unwrap();
+        assert_eq!(log.usable_gain_phase(Some(&profile)).unwrap(), None);
+        assert_eq!(log.pending_gain_phase_notice().unwrap(), None);
+        log.dismiss_gain_phase_notice().unwrap();
+        log.record_gain_phase(Some(&profile), Some(&plan)).unwrap();
+        assert_eq!(log.usable_gain_phase(Some(&profile)).unwrap(), Some(GainPhase::Recomposition));
+        assert_eq!(log.pending_gain_phase_notice().unwrap(), None);
+    }
+
+    #[test]
+    fn gain_phase_notice_survives_reopen_shows_once_and_keeps_until_dismissed() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "calorias-core-gain-phase-{}-{unique}.db",
+            std::process::id()
+        ));
+        let profile = gain_test_profile(75.0);
+        let recomp = gain_test_plan(&profile, 82.0, None);
+        let maintain = gain_test_plan(&profile, 75.0, Some(GainPhase::Recomposition));
+        assert_eq!(maintain.gain_phase, Some(GainPhase::Maintain));
+        {
+            let mut log = MealLog::open(&path).unwrap();
+            log.record_gain_phase(Some(&profile), Some(&recomp)).unwrap();
+            log.record_gain_phase(Some(&profile), Some(&maintain)).unwrap();
+            assert_eq!(log.pending_gain_phase_notice().unwrap(), Some(GainPhase::Maintain));
+            // Recording the same phase again keeps the pending notice and writes nothing new.
+            let json = log.get_setting(GAIN_PHASE_SETTING).unwrap().unwrap();
+            log.record_gain_phase(Some(&profile), Some(&maintain)).unwrap();
+            assert_eq!(log.get_setting(GAIN_PHASE_SETTING).unwrap().unwrap(), json);
+            assert_eq!(log.pending_gain_phase_notice().unwrap(), Some(GainPhase::Maintain));
+        }
+        {
+            let mut reopened = MealLog::open(&path).unwrap();
+            assert_eq!(reopened.pending_gain_phase_notice().unwrap(), Some(GainPhase::Maintain));
+            reopened.dismiss_gain_phase_notice().unwrap();
+            assert_eq!(reopened.pending_gain_phase_notice().unwrap(), None);
+            assert_eq!(reopened.usable_gain_phase(Some(&profile)).unwrap(), Some(GainPhase::Maintain));
+            // Dismissing again is a no-op.
+            reopened.dismiss_gain_phase_notice().unwrap();
+        }
+        {
+            let reopened = MealLog::open(&path).unwrap();
+            assert_eq!(reopened.pending_gain_phase_notice().unwrap(), None);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn gain_phase_new_transition_replaces_pending_notice() {
+        let mut log = MealLog::open_in_memory().unwrap();
+        let profile = gain_test_profile(75.0);
+        let recomp = gain_test_plan(&profile, 82.0, None);
+        log.record_gain_phase(Some(&profile), Some(&recomp)).unwrap();
+        let maintain = gain_test_plan(&profile, 75.0, Some(GainPhase::Recomposition));
+        log.record_gain_phase(Some(&profile), Some(&maintain)).unwrap();
+        assert_eq!(log.pending_gain_phase_notice().unwrap(), Some(GainPhase::Maintain));
+        // Drop below target - 1 while still not dismissing: new transition replaces the notice.
+        let surplus = gain_test_plan(&profile, 73.5, Some(GainPhase::Maintain));
+        assert_eq!(surplus.gain_phase, Some(GainPhase::Surplus));
+        log.record_gain_phase(Some(&profile), Some(&surplus)).unwrap();
+        assert_eq!(log.pending_gain_phase_notice().unwrap(), Some(GainPhase::Surplus));
+    }
+
 }

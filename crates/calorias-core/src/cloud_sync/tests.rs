@@ -1447,6 +1447,30 @@ async fn ai_keys_never_leave_and_remote_cannot_write_disallowed_settings() {
 }
 
 #[tokio::test]
+async fn malformed_gain_phase_syncs_without_failing_and_stays_in_allowlist() {
+    assert!(SETTINGS_ALLOWLIST.contains(&"gain_phase"));
+    let photos_a = TempDir::new("gain-phase-a");
+    let photos_b = TempDir::new("gain-phase-b");
+    let transport = InMemoryTransport::new();
+    transport.add_user("token-a", "user-a");
+    let master = master(21);
+    let c = clock(100_000);
+    let mut log_a = MealLog::open_in_memory().unwrap();
+    log_a.set_setting("gain_phase", "{broken").unwrap();
+    log_a.set_setting("goal_kcal", "1900").unwrap();
+    link(&mut log_a, photos_a.path(), &transport, &master, "user-a", "token-a", c.clone())
+        .await
+        .unwrap();
+    let mut log_b = MealLog::open_in_memory().unwrap();
+    let outcome = link(&mut log_b, photos_b.path(), &transport, &master, "user-a", "token-a", c)
+        .await
+        .unwrap();
+    assert_eq!(log_b.get_setting("gain_phase").unwrap().as_deref(), Some("{broken"));
+    assert_eq!(log_b.pending_gain_phase_notice().unwrap(), None);
+    assert!(outcome.report.skipped.is_empty(), "{:?}", outcome.report.skipped);
+}
+
+#[tokio::test]
 async fn remote_meal_update_keeps_photo_and_deletion_removes_it() {
     let photos_a = TempDir::new("photo-a");
     let photos_b = TempDir::new("photo-b");
@@ -1817,6 +1841,7 @@ async fn random_operations_converge_across_three_devices() {
                 let key = SETTINGS_ALLOWLIST[rng.pick(SETTINGS_ALLOWLIST.len() as u64) as usize];
                 let value = match key {
                     "goal_kcal" => format!("{}", 1500 + rng.pick(1000)),
+                    "gain_phase" => r#"{"target_kg":75.0,"phase":"maintain","notice":null}"#.to_string(),
                     "adaptive" | "web_research" => {
                         if rng.pick(2) == 0 { "true" } else { "false" }.to_string()
                     }

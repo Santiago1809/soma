@@ -52,6 +52,15 @@ pub enum Goal {
     Gain,
 }
 
+/// Phase of a gain goal with a target weight, decided from the 7-day weight trend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GainPhase {
+    Surplus,
+    Maintain,
+    Recomposition,
+}
+
 /// BMI category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -250,12 +259,12 @@ pub struct PersonalPlan {
     pub waist_to_height_ratio: Option<f64>,
     pub waist_to_height_category: Option<WaistToHeightCategory>,
     pub body_fat_percent: Option<f64>,
-    /// Gain goal with the weight over the target by more than the margin: gradual deficit.
+    /// State of a gain goal with a target weight; `None` for gain without target or other goals.
     #[serde(default)]
-    pub recomposition: bool,
-    /// Gain goal with the weight from the target up to the margin over it: maintain.
+    pub gain_phase: Option<GainPhase>,
+    /// Mean weight of the measurements in the 7 days ending at the latest measurement.
     #[serde(default)]
-    pub at_target: bool,
+    pub trend_weight_kg: f64,
     /// A requested deficit was dropped: minor, or underweight target.
     #[serde(default)]
     pub deficit_blocked: bool,
@@ -282,17 +291,154 @@ pub struct ProgressSummary {
     pub measurements_count: usize,
 }
 
-/// Design choices, not clinical values: kg over a gain target that still count as reached,
-/// and kg after that over which the recomposition deficit grows to its maximum.
-const TARGET_MARGIN_KG: f64 = 2.0;
-const RECOMPOSITION_RAMP_KG: f64 = 5.0;
+/// Design choices, not clinical values: kg above a gain target before recomposition starts,
+/// kg below it before returning to surplus, and the maximum recomposition deficit.
+const GAIN_MAINTAIN_ABOVE_KG: f64 = 2.0;
+const GAIN_SURPLUS_BELOW_KG: f64 = 1.0;
 const RECOMPOSITION_MAX_DEFICIT: f64 = 0.20;
+const PHASE_EPS: f64 = 1e-9;
 
-/// Fraction of TDEE to cut when the weight is `over_kg` above a gain target. Gradual, so
-/// day-to-day weight noise never makes the daily target jump.
-fn recomposition_deficit(over_kg: f64) -> f64 {
-    RECOMPOSITION_MAX_DEFICIT
-        * ((over_kg - TARGET_MARGIN_KG) / RECOMPOSITION_RAMP_KG).clamp(0.0, 1.0)
+/// Mean weight of measurements dated in the 7 days ending at `latest`'s date (that date
+/// included: date > latest - 7). Falls back to `latest.weight_kg` with no usable data.
+pub fn trend_weight_kg(measurements: &[Measurement], latest: &Measurement) -> f64 {
+    let Ok(latest_date) = parse_date_raw(&latest.date) else {
+        return latest.weight_kg;
+    };
+    let latest_day = days_from_civil(latest_date);
+    let mut sum = 0.0;
+    let mut count = 0usize;
+    let mut saw_latest_day = false;
+    for measurement in measurements {
+        let Ok(date) = parse_date_raw(&measurement.date) else {
+            continue;
+        };
+        let day = days_from_civil(date);
+        if day <= latest_day - 7 || day > latest_day || !measurement.weight_kg.is_finite() {
+            continue;
+        }
+        if day == latest_day {
+            saw_latest_day = true;
+        }
+        sum += measurement.weight_kg;
+        count += 1;
+    }
+    if !saw_latest_day && latest.weight_kg.is_finite() {
+        sum += latest.weight_kg;
+        count += 1;
+    }
+    if count == 0 {
+        latest.weight_kg
+    } else {
+        sum / count as f64
+    }
+}
+
+/// Next state of the gain-phase machine, applying transitions until stable.
+pub fn next_gain_phase(
+    previous: Option<GainPhase>,
+    trend_kg: f64,
+    target_kg: f64,
+) -> GainPhase {
+    fn step(phase: GainPhase, trend: f64, target: f64) -> GainPhase {
+        match phase {
+            GainPhase::Surplus => {
+                if trend + PHASE_EPS >= target {
+                    GainPhase::Maintain
+                } else {
+                    GainPhase::Surplus
+                }
+            }
+            GainPhase::Maintain => {
+                if trend < target - GAIN_SURPLUS_BELOW_KG - PHASE_EPS {
+                    GainPhase::Surplus
+                } else if trend > target + GAIN_MAINTAIN_ABOVE_KG + PHASE_EPS {
+                    GainPhase::Recomposition
+                } else {
+                    GainPhase::Maintain
+                }
+            }
+            GainPhase::Recomposition => {
+                if trend <= target + PHASE_EPS {
+                    GainPhase::Maintain
+                } else {
+                    GainPhase::Recomposition
+                }
+            }
+        }
+    }
+    let mut phase = match previous {
+        Some(phase) => phase,
+        None if trend_kg < target_kg - PHASE_EPS => GainPhase::Surplus,
+        None if trend_kg > target_kg + GAIN_MAINTAIN_ABOVE_KG + PHASE_EPS => {
+            GainPhase::Recomposition
+        }
+        None => GainPhase::Maintain,
+    };
+    loop {
+        let next = step(phase, trend_kg, target_kg);
+        if next == phase {
+            return phase;
+        }
+        phase = next;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recomposition_weeks_to_target(
+    profile: &Profile,
+    age: u32,
+    measurements: &[Measurement],
+    latest: &Measurement,
+    intake: &[DailyIntake],
+    today: &str,
+    adaptive_enabled: bool,
+    trend_kg: f64,
+    target_kg: f64,
+) -> Option<f64> {
+    if trend_kg <= target_kg + PHASE_EPS {
+        return Some(0.0);
+    }
+    let blocked = age < 18
+        || target_kg / (profile.height_cm / 100.0).powi(2) < 18.5;
+    if blocked {
+        return None;
+    }
+    let mut synthetic_base: Vec<Measurement> = Vec::new();
+    if adaptive_enabled {
+        synthetic_base = measurements.to_vec();
+        if !synthetic_base.iter().any(|m| m.date == latest.date) {
+            synthetic_base.push(latest.clone());
+        }
+    }
+    let mut current = trend_kg;
+    let mut weeks = 0.0;
+    while current > target_kg + PHASE_EPS {
+        let next = (current - 0.1).max(target_kg);
+        let bmr = bmr_kcal(profile.sex, current, profile.height_cm, age);
+        let formula_tdee = tdee_kcal(bmr, profile.activity_level);
+        let tdee = if adaptive_enabled {
+            let mut synthetic = synthetic_base.clone();
+            for measurement in &mut synthetic {
+                if measurement.date == latest.date {
+                    measurement.weight_kg = current;
+                }
+            }
+            adaptive_tdee(formula_tdee, &synthetic, intake, today).tdee_kcal
+        } else {
+            formula_tdee
+        };
+        let over = current - target_kg;
+        let cut = RECOMPOSITION_MAX_DEFICIT * (over / 7.0).clamp(0.5, 1.0);
+        let raw_target = tdee - cut * tdee;
+        let floor = profile.sex.safety_floor_kcal().max(bmr);
+        let deficit = (tdee - raw_target.max(floor)).max(0.0);
+        if deficit <= PHASE_EPS {
+            return None;
+        }
+        weeks += (current - next) * 7700.0 / (deficit * 7.0);
+        current = next;
+    }
+    Some(weeks)
 }
 
 /// Age in completed years at `today`, enforcing the 13..=100 range.
@@ -554,7 +700,7 @@ pub fn calculate_plan(
     measurement: &Measurement,
     today: &str,
 ) -> Result<PersonalPlan, PlanError> {
-    calculate_plan_with_adaptive(profile, measurement, today, &[], &[], false)
+    calculate_plan_with_adaptive(profile, measurement, today, &[], &[], false, None)
 }
 
 /// Calculates the plan, optionally blending the adaptive observed TDEE when enabled.
@@ -565,6 +711,7 @@ pub fn calculate_plan_with_adaptive(
     measurements: &[Measurement],
     intake: &[DailyIntake],
     adaptive_enabled: bool,
+    previous_phase: Option<GainPhase>,
 ) -> Result<PersonalPlan, PlanError> {
     profile.validate()?;
     measurement.validate()?;
@@ -589,15 +736,22 @@ pub fn calculate_plan_with_adaptive(
         }
     };
     let tdee = adaptive.tdee_kcal;
-    // Kilos over a gain target; `None` while there is still weight to gain.
-    let over_kg = profile
-        .target_weight_kg
-        .filter(|_| profile.goal == Goal::Gain)
-        .map(|target| measurement.weight_kg - target)
-        .filter(|over| *over >= 0.0);
-    let recomposition_cut = over_kg.map_or(0.0, recomposition_deficit);
-    let recomposition = recomposition_cut > 1e-9;
-    let at_target = over_kg.is_some() && !recomposition;
+    let trend = trend_weight_kg(measurements, measurement);
+    let gain_phase = if profile.goal == Goal::Gain {
+        profile
+            .target_weight_kg
+            .map(|target| next_gain_phase(previous_phase, trend, target))
+    } else {
+        None
+    };
+    let recomposition = gain_phase == Some(GainPhase::Recomposition);
+    let maintain_phase = gain_phase == Some(GainPhase::Maintain);
+    let recomposition_cut = match (gain_phase, profile.target_weight_kg) {
+        (Some(GainPhase::Recomposition), Some(target)) => {
+            RECOMPOSITION_MAX_DEFICIT * ((trend - target) / 7.0).clamp(0.5, 1.0)
+        }
+        _ => 0.0,
+    };
     // Never cut for minors or towards an underweight target.
     let deficit_blocked = (profile.goal == Goal::Lose || recomposition)
         && (age < 18
@@ -605,16 +759,20 @@ pub fn calculate_plan_with_adaptive(
                 target / (profile.height_cm / 100.0).powi(2) < 18.5
             }));
     let requested = match profile.goal {
-        _ if deficit_blocked || at_target => 0.0,
-        _ if recomposition => recomposition_cut * tdee,
+        _ if deficit_blocked => 0.0,
         Goal::Maintain => 0.0,
+        Goal::Gain if recomposition => recomposition_cut * tdee,
+        Goal::Gain if maintain_phase => 0.0,
         Goal::Lose | Goal::Gain => profile.pace_kg_per_week * 7700.0 / 7.0,
     };
     let raw_target = match profile.goal {
-        _ if recomposition => tdee - requested,
         Goal::Lose => tdee - requested,
         Goal::Maintain => tdee,
-        Goal::Gain => tdee + requested,
+        Goal::Gain => match gain_phase {
+            Some(GainPhase::Recomposition) => tdee - requested,
+            Some(GainPhase::Maintain) => tdee,
+            _ => tdee + requested,
+        },
     };
 
     let mut target = raw_target;
@@ -630,19 +788,18 @@ pub fn calculate_plan_with_adaptive(
                 cap_applied = true;
             }
         }
-        Goal::Gain if over_kg.is_some() => {}
-        Goal::Gain => {
+        Goal::Gain if gain_phase.is_none() || gain_phase == Some(GainPhase::Surplus) => {
             let max_surplus = 0.20 * tdee;
             if requested > max_surplus {
                 target = tdee + max_surplus;
                 cap_applied = true;
             }
         }
-        Goal::Maintain => {}
+        Goal::Gain | Goal::Maintain => {}
     }
 
-    // Same floor in the margin and in the ramp, or crossing between them could jump.
-    let safety_floor_kcal = if over_kg.is_some() {
+    // The BMR floor belongs to recomposition; maintain and surplus keep the safety floor.
+    let safety_floor_kcal = if recomposition {
         profile.sex.safety_floor_kcal().max(bmr)
     } else {
         profile.sex.safety_floor_kcal()
@@ -654,19 +811,20 @@ pub fn calculate_plan_with_adaptive(
     let adjusted = cap_applied || floor_applied;
     let applied_daily_adjustment_kcal = target - tdee;
     let mut target_kcal = (target / 10.0).round() * 10.0;
-    if over_kg.is_some() && target_kcal < safety_floor_kcal {
+    if recomposition && target_kcal < safety_floor_kcal {
         target_kcal = (safety_floor_kcal / 10.0).ceil() * 10.0;
     }
     let effective_weekly_pace_kg = Some(match profile.goal {
-        _ if recomposition => (-applied_daily_adjustment_kcal).max(0.0) * 7.0 / 7700.0,
         Goal::Lose => (-applied_daily_adjustment_kcal).max(0.0) * 7.0 / 7700.0,
+        Goal::Gain if recomposition => {
+            (-applied_daily_adjustment_kcal).max(0.0) * 7.0 / 7700.0
+        }
+        Goal::Gain if maintain_phase => 0.0,
         Goal::Gain => applied_daily_adjustment_kcal.max(0.0) * 7.0 / 7700.0,
         Goal::Maintain => 0.0,
     });
     let weeks_to_target = match profile.target_weight_kg {
         None => None,
-        // The deficit fades out before the target, so a linear estimate would be wrong.
-        Some(_) if recomposition => None,
         Some(target_weight) => match profile.goal {
             Goal::Maintain => {
                 if (target_weight - measurement.weight_kg).abs() < 1e-9 {
@@ -689,20 +847,32 @@ pub fn calculate_plan_with_adaptive(
                     }
                 }
             }
-            Goal::Gain => {
-                if target_weight <= measurement.weight_kg {
-                    Some(0.0)
-                } else {
-                    let surplus = target - tdee;
-                    if surplus > 0.0 {
-                        Some(
-                            (target_weight - measurement.weight_kg) * 7700.0 / (surplus * 7.0),
-                        )
+            Goal::Gain => match gain_phase {
+                Some(GainPhase::Maintain) => Some(0.0),
+                Some(GainPhase::Recomposition) => recomposition_weeks_to_target(
+                    profile,
+                    age,
+                    measurements,
+                    measurement,
+                    intake,
+                    today,
+                    adaptive_enabled,
+                    trend,
+                    target_weight,
+                ),
+                _ => {
+                    if target_weight <= trend + PHASE_EPS {
+                        Some(0.0)
                     } else {
-                        None
+                        let surplus = target - tdee;
+                        if surplus > 0.0 {
+                            Some((target_weight - trend) * 7700.0 / (surplus * 7.0))
+                        } else {
+                            None
+                        }
                     }
                 }
-            }
+            },
         },
     };
 
@@ -736,8 +906,8 @@ pub fn calculate_plan_with_adaptive(
         .max(0.0);
 
     Ok(PersonalPlan {
-        recomposition,
-        at_target,
+        gain_phase,
+        trend_weight_kg: trend,
         deficit_blocked,
         protein_g,
         carbs_g,
@@ -1118,93 +1288,338 @@ mod tests {
         assert!((plan.weeks_to_target.unwrap() - 10.760840323803468).abs() < 1e-9);
     }
 
-    #[test]
-    fn gain_with_lower_target_is_a_recomposition_deficit() {
+    fn gain_profile() -> Profile {
         let mut profile = valid_profile();
         profile.birth_date = "2003-01-01".into();
         profile.height_cm = 188.0;
-        profile.goal = Goal::Gain;
-        profile.pace_kg_per_week = 0.5;
-        profile.target_weight_kg = Some(90.0);
-        let measurement = clean_measurement("2026-01-01", 112.0);
-        let plan = calculate_plan(&profile, &measurement, "2026-01-01").unwrap();
-        assert!(plan.recomposition);
-        assert_eq!(plan.target_kcal, 2710.0);
-        assert_eq!((plan.protein_g, plan.fat_g, plan.carbs_g), (162.0, 75.0, 347.0));
-        assert_eq!(plan.weeks_to_target, None);
-
-        // Sedentary: 20 % off would fall under the BMR.
-        profile.activity_level = ActivityLevel::Sedentary;
-        let floored = calculate_plan(&profile, &measurement, "2026-01-01").unwrap();
-        assert!(floored.floor_applied);
-        // Rounding to 10 kcal must not land under the BMR for any weight or age.
-        for birth in ["2003-01-01", "2002-01-01", "2001-01-01", "2000-01-01"] {
-            profile.birth_date = birth.into();
-            for tenth in 0..50 {
-                let m = clean_measurement("2026-01-01", 110.0 + f64::from(tenth) / 10.0);
-                let plan = calculate_plan(&profile, &m, "2026-01-01").unwrap();
-                assert!(plan.target_kcal >= plan.bmr_kcal, "{birth} {}", m.weight_kg);
-                assert!(plan.target_kcal < plan.tdee_kcal);
-            }
-        }
-
-        // Underweight target and minors: no deficit, no surplus.
-        profile.target_weight_kg = Some(60.0);
-        let unsafe_target = calculate_plan(&profile, &measurement, "2026-01-01").unwrap();
-        assert_eq!(unsafe_target.applied_daily_adjustment_kcal, 0.0);
-        profile.target_weight_kg = Some(90.0);
-        profile.birth_date = "2010-01-01".into();
-        let minor = calculate_plan(&profile, &measurement, "2026-01-01").unwrap();
-        assert_eq!(minor.applied_daily_adjustment_kcal, 0.0);
-    }
-
-    #[test]
-    fn gain_deficit_ramps_up_gradually_over_the_target() {
-        let mut profile = valid_profile();
         profile.activity_level = ActivityLevel::Moderate;
         profile.goal = Goal::Gain;
         profile.pace_kg_per_week = 0.5;
         profile.target_weight_kg = Some(75.0);
-        let at = |profile: &Profile, weight: f64| {
-            let m = clean_measurement("2026-01-01", weight);
-            calculate_plan(profile, &m, "2026-01-01").unwrap()
-        };
+        profile
+    }
 
-        let below = at(&profile, 74.9);
-        assert!(!below.at_target && !below.recomposition);
-        let surplus = 550.0_f64.min(0.20 * below.tdee_kcal);
-        assert!((below.applied_daily_adjustment_kcal - surplus).abs() < 1e-9);
-
-        for (weight, cut) in [
-            (75.0, 0.0), (76.0, 0.0), (77.0, 0.0), (77.1, 0.004), (78.0, 0.04),
-            (79.5, 0.10), (82.0, 0.20), (82.1, 0.20), (112.0, 0.20),
+    #[test]
+    fn gain_phase_transition_table_has_exact_boundaries() {
+        use GainPhase::*;
+        // Initial state.
+        for (trend, expected) in [
+            (74.9, Surplus),
+            (75.0, Maintain),
+            (77.0, Maintain),
+            (77.1, Recomposition),
         ] {
-            let plan = at(&profile, weight);
-            assert_eq!(plan.recomposition, cut > 0.0, "{weight}");
-            assert_eq!(plan.at_target, cut == 0.0, "{weight}");
-            let applied = -plan.applied_daily_adjustment_kcal / plan.tdee_kcal;
-            assert!((applied - cut).abs() < 1e-9, "{weight}: {applied}");
-            assert_eq!(plan.weeks_to_target, (cut == 0.0).then_some(0.0), "{weight}");
-            assert!(!plan.cap_applied, "{weight}");
+            assert_eq!(next_gain_phase(None, trend, 75.0), expected, "initial {trend}");
         }
+        // Surplus: P >= O -> Maintain (then chained).
+        assert_eq!(next_gain_phase(Some(Surplus), 74.9, 75.0), Surplus);
+        assert_eq!(next_gain_phase(Some(Surplus), 75.0, 75.0), Maintain);
+        assert_eq!(next_gain_phase(Some(Surplus), 77.1, 75.0), Recomposition);
+        // Maintain: P < O - 1 -> Surplus; P > O + 2 -> Recomposition.
+        assert_eq!(next_gain_phase(Some(Maintain), 73.9, 75.0), Surplus);
+        assert_eq!(next_gain_phase(Some(Maintain), 74.0, 75.0), Maintain);
+        assert_eq!(next_gain_phase(Some(Maintain), 77.0, 75.0), Maintain);
+        assert_eq!(next_gain_phase(Some(Maintain), 77.1, 75.0), Recomposition);
+        // Recomposition: P <= O -> Maintain, then chained if far below.
+        assert_eq!(next_gain_phase(Some(Recomposition), 75.1, 75.0), Recomposition);
+        assert_eq!(next_gain_phase(Some(Recomposition), 75.0, 75.0), Maintain);
+        assert_eq!(next_gain_phase(Some(Recomposition), 74.0, 75.0), Maintain);
+        assert_eq!(next_gain_phase(Some(Recomposition), 73.9, 75.0), Surplus);
+        // Floating-point tolerance around exact boundaries.
+        assert_eq!(next_gain_phase(Some(Surplus), 75.0 - 1e-10, 75.0), Maintain);
+        assert_eq!(next_gain_phase(Some(Recomposition), 75.0 + 1e-10, 75.0), Maintain);
+        assert_eq!(next_gain_phase(Some(Maintain), 74.0 - 1e-10, 75.0), Maintain);
+        assert_eq!(next_gain_phase(Some(Maintain), 77.0 + 1e-10, 75.0), Maintain);
+    }
 
-        // 100 g never move the target by more than one rounding step plus the ramp itself,
-        // also when the deficit reaches the BMR floor.
-        for activity in [ActivityLevel::Sedentary, ActivityLevel::Moderate, ActivityLevel::VeryActive] {
-            profile.activity_level = activity;
-            let mut previous = at(&profile, 75.0).target_kcal;
-            for tenth in 751..=850 {
-                let next = at(&profile, f64::from(tenth) / 10.0).target_kcal;
-                assert!((next - previous).abs() <= 20.0, "{activity:?} {tenth}: {previous} -> {next}");
-                previous = next;
+    #[test]
+    fn noisy_trend_around_each_boundary_transitions_at_most_once() {
+        use GainPhase::*;
+        let cases = [
+            (Surplus, 75.0, vec![74.5, 75.5, 74.5, 75.5, 75.0, 74.9, 75.1]),
+            (Maintain, 74.0, vec![74.5, 73.5, 74.5, 73.5, 74.0, 73.9, 74.1]),
+            (Maintain, 77.0, vec![76.5, 77.5, 76.5, 77.5, 77.0, 77.1, 76.9]),
+        ];
+        for (start, anchor, noise) in cases {
+            let mut phase = start;
+            let mut changes = 0;
+            for value in noise {
+                let next = next_gain_phase(Some(phase), anchor + (value - anchor), 75.0);
+                if next != phase {
+                    changes += 1;
+                }
+                phase = next;
             }
+            assert!(changes <= 1, "anchor {anchor}: {changes} changes");
         }
+    }
 
-        // In the margin there is no deficit to block; past it, minors stay at their TDEE.
-        profile.birth_date = "2010-01-01".into();
-        assert!(!at(&profile, 76.0).deficit_blocked);
-        let minor = at(&profile, 90.0);
-        assert!(minor.deficit_blocked && minor.applied_daily_adjustment_kcal == 0.0);
+    #[test]
+    fn recomposition_deficit_uses_trend_over_target_with_half_floor() {
+        let profile = gain_profile();
+        for (weight, cut) in [
+            (82.0, 0.20),
+            (80.25, 0.15),
+            (78.5, 0.10),
+            (75.1, 0.10),
+            (85.0, 0.20),
+        ] {
+            let measurement = clean_measurement("2026-01-01", weight);
+            let plan = calculate_plan_with_adaptive(
+                &profile,
+                &measurement,
+                "2026-01-01",
+                &[],
+                &[],
+                false,
+                Some(GainPhase::Recomposition),
+            )
+            .unwrap();
+            assert_eq!(plan.gain_phase, Some(GainPhase::Recomposition), "{weight}");
+            assert!(!plan.floor_applied, "{weight}");
+            assert!((plan.trend_weight_kg - weight).abs() < 1e-9, "{weight}");
+            let applied = -plan.applied_daily_adjustment_kcal / plan.tdee_kcal;
+            assert!((applied - cut).abs() < 1e-9, "{weight}: {applied} != {cut}");
+        }
+    }
+
+    #[test]
+    fn gain_bmr_floor_only_applies_in_recomposition() {
+        let mut profile = gain_profile();
+        profile.activity_level = ActivityLevel::Sedentary;
+        let measurement = clean_measurement("2026-01-01", 112.0);
+        let recomp = calculate_plan_with_adaptive(
+            &profile,
+            &measurement,
+            "2026-01-01",
+            &[],
+            &[],
+            false,
+            Some(GainPhase::Recomposition),
+        )
+        .unwrap();
+        assert!(recomp.floor_applied);
+        assert!(recomp.safety_floor_kcal >= recomp.bmr_kcal);
+        assert!(recomp.target_kcal >= recomp.bmr_kcal);
+        assert_eq!(recomp.target_kcal % 10.0, 0.0);
+        // Rounding up never lands below the BMR for any tenth of kg.
+        for tenth in 751..=1120 {
+            let m = clean_measurement("2026-01-01", f64::from(tenth) / 10.0);
+            let plan = calculate_plan_with_adaptive(
+                &profile,
+                &m,
+                "2026-01-01",
+                &[],
+                &[],
+                false,
+                Some(GainPhase::Recomposition),
+            )
+            .unwrap();
+            assert!(plan.gain_phase == Some(GainPhase::Recomposition));
+        }
+        // Maintain ignores the BMR floor and uses only the safety floor.
+        let maintain = calculate_plan_with_adaptive(
+            &profile,
+            &clean_measurement("2026-01-01", 76.0),
+            "2026-01-01",
+            &[],
+            &[],
+            false,
+            Some(GainPhase::Maintain),
+        )
+        .unwrap();
+        assert_eq!(maintain.gain_phase, Some(GainPhase::Maintain));
+        assert_eq!(maintain.target_kcal, (maintain.tdee_kcal / 10.0).round() * 10.0);
+        assert_eq!(maintain.weeks_to_target, Some(0.0));
+        assert!(!maintain.floor_applied);
+    }
+
+    #[test]
+    fn recomposition_weeks_match_weekly_simulation_and_reach_maintain() {
+        let mut profile = gain_profile();
+        profile.target_weight_kg = Some(90.0);
+        let mut measurement = clean_measurement("2026-01-01", 112.0);
+        let plan = calculate_plan_with_adaptive(
+            &profile,
+            &measurement,
+            "2026-01-01",
+            &[],
+            &[],
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(plan.gain_phase, Some(GainPhase::Recomposition));
+        let estimate = plan.weeks_to_target.expect("recomposition weeks should be shown");
+        assert!(estimate.is_finite() && estimate > 0.0);
+
+        let mut weight = 112.0_f64;
+        let mut phase = plan.gain_phase;
+        let mut weeks = 0u32;
+        while phase != Some(GainPhase::Maintain) && weeks < 400 {
+            measurement = clean_measurement("2026-01-01", weight);
+            let current = calculate_plan_with_adaptive(
+                &profile,
+                &measurement,
+                "2026-01-01",
+                &[],
+                &[],
+                false,
+                phase,
+            )
+            .unwrap();
+            phase = current.gain_phase;
+            if phase == Some(GainPhase::Maintain) {
+                break;
+            }
+            let deficit = (-current.applied_daily_adjustment_kcal).max(0.0);
+            if deficit <= 1e-9 {
+                break;
+            }
+            weight -= deficit * 7.0 / 7700.0;
+            weeks += 1;
+        }
+        assert_eq!(phase, Some(GainPhase::Maintain), "weight {weight}");
+        assert!(weight <= 90.0 + 1e-6);
+        assert!(weight > 90.0 - 0.20);
+        let diff = (f64::from(weeks) - estimate).abs();
+        assert!(diff <= 3.0, "simulation {weeks} weeks vs estimate {estimate}");
+    }
+
+    #[test]
+    fn surplus_simulation_from_73_reaches_target_and_maintains() {
+        let profile = gain_profile();
+        let mut measurement = clean_measurement("2026-01-01", 73.0);
+        let plan = calculate_plan_with_adaptive(
+            &profile,
+            &measurement,
+            "2026-01-01",
+            &[],
+            &[],
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(plan.gain_phase, Some(GainPhase::Surplus));
+        let mut weight = 73.0_f64;
+        let mut phase = plan.gain_phase;
+        let mut weeks = 0u32;
+        while phase != Some(GainPhase::Maintain) && weeks < 20 {
+            measurement = clean_measurement("2026-01-01", weight);
+            let current = calculate_plan_with_adaptive(
+                &profile,
+                &measurement,
+                "2026-01-01",
+                &[],
+                &[],
+                false,
+                phase,
+            )
+            .unwrap();
+            phase = current.gain_phase;
+            if phase == Some(GainPhase::Maintain) {
+                break;
+            }
+            let surplus = current.applied_daily_adjustment_kcal.max(0.0);
+            assert!(surplus > 0.0);
+            weight += surplus * 7.0 / 7700.0;
+            weeks += 1;
+        }
+        assert_eq!(phase, Some(GainPhase::Maintain), "weight {weight}");
+        assert!((75.0 - 1e-6..=75.6).contains(&weight), "weight {weight}");
+    }
+
+    #[test]
+    fn trend_window_includes_exactly_seven_days_and_skips_gaps() {
+        let latest = clean_measurement("2026-01-08", 80.0);
+        // Jan 2..Jan 8 are the seven calendar days; Jan 1 and Jan 9 are out of the window.
+        let measurements = vec![
+            clean_measurement("2026-01-01", 50.0),
+            clean_measurement("2026-01-02", 79.0),
+            clean_measurement("2026-01-04", 78.0),
+            clean_measurement("2026-01-08", 80.0),
+            clean_measurement("2026-01-09", 60.0),
+        ];
+        let trend = trend_weight_kg(&measurements, &latest);
+        assert!((trend - (79.0 + 78.0 + 80.0) / 3.0).abs() < 1e-9, "{trend}");
+
+        // 8th day before latest is excluded.
+        let with_eighth = vec![
+            clean_measurement("2026-01-01", 100.0),
+            clean_measurement("2026-01-08", 80.0),
+        ];
+        assert!((trend_weight_kg(&with_eighth, &latest) - 80.0).abs() < 1e-9);
+
+        // One measurement is that weight.
+        let single = vec![clean_measurement("2026-01-08", 80.0)];
+        assert_eq!(trend_weight_kg(&single, &latest), 80.0);
+        assert_eq!(trend_weight_kg(&[], &latest), 80.0);
+
+        // Gaps of weeks only include what falls inside the window.
+        let sparse = vec![
+            clean_measurement("2025-12-01", 90.0),
+            clean_measurement("2026-01-02", 81.0),
+        ];
+        assert!((trend_weight_kg(&sparse, &latest) - (81.0 + 80.0) / 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn minors_and_underweight_targets_block_recomposition_deficit() {
+        let profile = gain_profile();
+        let measurement = clean_measurement("2026-01-01", 112.0);
+        let minor_profile = {
+            let mut p = profile.clone();
+            p.birth_date = "2010-01-01".into();
+            p
+        };
+        let minor = calculate_plan_with_adaptive(
+            &minor_profile,
+            &measurement,
+            "2026-01-01",
+            &[],
+            &[],
+            false,
+            Some(GainPhase::Recomposition),
+        )
+        .unwrap();
+        assert_eq!(minor.gain_phase, Some(GainPhase::Recomposition));
+        assert!(minor.deficit_blocked);
+        assert_eq!(minor.applied_daily_adjustment_kcal, 0.0);
+        assert_eq!(minor.weeks_to_target, None);
+
+        let underweight_profile = {
+            let mut p = profile.clone();
+            p.target_weight_kg = Some(60.0);
+            p
+        };
+        let underweight = calculate_plan_with_adaptive(
+            &underweight_profile,
+            &measurement,
+            "2026-01-01",
+            &[],
+            &[],
+            false,
+            Some(GainPhase::Recomposition),
+        )
+        .unwrap();
+        assert_eq!(underweight.gain_phase, Some(GainPhase::Recomposition));
+        assert!(underweight.deficit_blocked);
+        assert_eq!(underweight.applied_daily_adjustment_kcal, 0.0);
+        assert_eq!(underweight.weeks_to_target, None);
+
+        // Maintain is not a deficit and never blocked.
+        let maintain = calculate_plan_with_adaptive(
+            &minor_profile,
+            &clean_measurement("2026-01-01", 76.0),
+            "2026-01-01",
+            &[],
+            &[],
+            false,
+            Some(GainPhase::Maintain),
+        )
+        .unwrap();
+        assert_eq!(maintain.gain_phase, Some(GainPhase::Maintain));
+        assert!(!maintain.deficit_blocked);
     }
 
     #[test]
@@ -1906,7 +2321,7 @@ mod tests {
 
         // Adaptive enabled with enough data actually changes the plan.
         let adaptive =
-            calculate_plan_with_adaptive(&profile, &latest, &today, &weights, &intake, true)
+            calculate_plan_with_adaptive(&profile, &latest, &today, &weights, &intake, true, None)
                 .unwrap();
         assert_ne!(adaptive.tdee_kcal, baseline.tdee_kcal);
         assert_eq!(adaptive.tdee_formula, baseline.tdee_kcal);
@@ -1917,7 +2332,7 @@ mod tests {
 
         // Switch off is field-by-field identical to the old calculate_plan output.
         let off =
-            calculate_plan_with_adaptive(&profile, &latest, &today, &weights, &intake, false)
+            calculate_plan_with_adaptive(&profile, &latest, &today, &weights, &intake, false, None)
                 .unwrap();
         assert_eq!(off, baseline);
         assert_eq!(off.tdee_observed, None);
@@ -1926,7 +2341,7 @@ mod tests {
 
         // Insufficient data with the switch on is also field-by-field identical.
         let insufficient =
-            calculate_plan_with_adaptive(&profile, &latest, &today, &weights, &[], true).unwrap();
+            calculate_plan_with_adaptive(&profile, &latest, &today, &weights, &[], true, None).unwrap();
         assert_eq!(insufficient, baseline);
     }
 

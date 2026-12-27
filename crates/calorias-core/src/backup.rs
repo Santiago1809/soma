@@ -51,6 +51,7 @@ pub const PHOTO_SWAP_TOKEN_SETTING: &str = "backup.photo_swap_token";
 /// local-only settings, unknown future keys) is never exported nor imported.
 pub const SETTINGS_ALLOWLIST: &[&str] = &[
     "goal_kcal",
+    "gain_phase",
     "adaptive",
     "web_research",
     "provider",
@@ -4337,6 +4338,52 @@ mod tests {
         old_json["preferences"].as_object_mut().unwrap().remove("machines");
         let old_record: RoutineRecord = serde_json::from_value(old_json).unwrap();
         assert!(old_record.preferences.machines.is_empty());
+    }
+
+    #[test]
+    fn gain_phase_setting_exports_and_imports_old_and_malformed_without_failing() {
+        let work = TestDir::new("gain-phase-setting");
+        let photos = work.path().join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        let mut log = MealLog::open_in_memory().unwrap();
+        let valid = r#"{"target_kg":75.0,"phase":"maintain","notice":null}"#;
+        log.set_setting("gain_phase", valid).unwrap();
+        assert_eq!(
+            export_settings(&log).unwrap().get("gain_phase").map(String::as_str),
+            Some(valid)
+        );
+
+        let manifest = minimal_manifest();
+        // An old backup without gain_phase still imports in both modes.
+        let mut old_data = minimal_data();
+        old_data.settings.insert("goal_kcal".into(), "1900".into());
+        let bytes = crafted_backup(vec![], &manifest, &old_data);
+        let path = work.path().join("old.soma");
+        write_bytes(&path, &bytes);
+        for (i, mode) in [ImportMode::Merge, ImportMode::Replace].into_iter().enumerate() {
+            let mut target = MealLog::open_in_memory().unwrap();
+            let target_photos = work.path().join(format!("photos-old-{i}"));
+            import_backup_file_in(&mut target, &target_photos, &path, None, mode, work.path())
+                .unwrap();
+            assert_eq!(target.get_setting("goal_kcal").unwrap().as_deref(), Some("1900"));
+            assert_eq!(target.get_setting("gain_phase").unwrap(), None);
+            assert_eq!(target.pending_gain_phase_notice().unwrap(), None);
+        }
+
+        // A malformed gain_phase value never fails import; readers ignore it.
+        let mut bad_data = minimal_data();
+        bad_data.settings.insert("gain_phase".into(), "{broken".into());
+        let bytes = crafted_backup(vec![], &manifest, &bad_data);
+        let path = work.path().join("bad.soma");
+        write_bytes(&path, &bytes);
+        for (i, mode) in [ImportMode::Merge, ImportMode::Replace].into_iter().enumerate() {
+            let mut target = MealLog::open_in_memory().unwrap();
+            let target_photos = work.path().join(format!("photos-bad-{i}"));
+            import_backup_file_in(&mut target, &target_photos, &path, None, mode, work.path())
+                .unwrap();
+            assert_eq!(target.get_setting("gain_phase").unwrap().as_deref(), Some("{broken"));
+            assert_eq!(target.pending_gain_phase_notice().unwrap(), None);
+        }
     }
 
 }
