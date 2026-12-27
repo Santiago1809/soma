@@ -32,7 +32,7 @@
 |---|---|
 | **Sitio web** | [aioniq-soma.vercel.app](https://aioniq-soma.vercel.app/) |
 | **Última versión** | [Releases · última versión](https://github.com/Santiago1809/soma/releases/latest) |
-| **APK directo (v0.5.8)** | [soma-0.5.8.apk](https://github.com/Santiago1809/soma/releases/download/v0.5.8/soma-0.5.8.apk) · 290 MB |
+| **APK directo (v0.5.9)** | [soma-0.5.9.apk](https://github.com/Santiago1809/soma/releases/download/v0.5.9/soma-0.5.9.apk) · 290 MB |
 | **Todas las versiones** | [github.com/Santiago1809/soma/releases](https://github.com/Santiago1809/soma/releases) |
 
 **Instalación** (disponible solo en Colombia)
