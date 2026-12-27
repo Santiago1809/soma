@@ -23,7 +23,8 @@ use bridge::{
 };
 use dialog::{AddFoodDialog, AddFoodDialogCopy, ConfirmDialog, ConfirmDialogCopy};
 use logic::{
-    DEFICIT_BLOCKED, GainPhase, macro_text, phase_notice_copy, plan_gain_phase,
+    DEFICIT_BLOCKED, GainPhase, phase_notice_copy, plan_gain_phase,
+    bar_fill_fraction, bar_mark_fraction, gauge_fill_fraction, gauge_goal_fraction,
     ConfirmReason, NavStack, NavState, PopDecision, RoutineGuard, RoutinePrefs, ScreenKind,
     adaptive_basis_line, adjusted_note, append_draft_items, breakdown_rows, can_start_back, chart_layout, choose_meal_photo, confirm_can_open, first_photo,
     confirm_copy as confirm_copy_for, confirm_request_is_valid, decide_popstate, detail_macros,
@@ -1194,17 +1195,158 @@ fn update_slot(ctx: Ctx) -> AnyView {
     .into_any()
 }
 
-fn macros_line(ctx: Ctx, consumed: &bridge::NutrientsDto) -> impl IntoView + use<> {
-    let goals = ctx
-        .overview
-        .with(|o| o.plan.as_ref().map(|p| (p.protein_g, p.carbs_g, p.fat_g)));
+fn macros_grams_line(consumed: &bridge::NutrientsDto) -> impl IntoView + use<> {
     view! {
         <p class="macros">
-            <span>"Proteína " <b>{macro_text(consumed.protein_g, goals.map(|g| g.0))}</b></span>
-            <span>"Carbos " <b>{macro_text(consumed.carbs_g, goals.map(|g| g.1))}</b></span>
-            <span>"Grasa " <b>{macro_text(consumed.fat_g, goals.map(|g| g.2))}</b></span>
+            <span>"Proteína " <b>{format!("{} g", fmt_number(consumed.protein_g))}</b></span>
+            <span>"Carbos " <b>{format!("{} g", fmt_number(consumed.carbs_g))}</b></span>
+            <span>"Grasa " <b>{format!("{} g", fmt_number(consumed.fat_g))}</b></span>
         </p>
     }
+}
+
+fn gauge_view(t: &TodayDto, over: bool) -> impl IntoView + use<> {
+    let label = if over { "Te pasaste" } else { "Te quedan hoy" };
+    let figure = if over {
+        fmt_number(t.remaining_kcal.abs())
+    } else {
+        fmt_number(t.remaining_kcal)
+    };
+    let consumed = fmt_number(t.consumed.kcal);
+    let goal = fmt_number(t.goal_kcal);
+    let fill = gauge_fill_fraction(t.consumed.kcal, t.goal_kcal) * 100.0;
+    let goal_angle = gauge_goal_fraction(t.goal_kcal) * 180.0;
+    let needle_angle = gauge_fill_fraction(t.consumed.kcal, t.goal_kcal) * 180.0;
+    let aria = if over {
+        format!(
+            "Te pasaste: {}. Llevas {} de {} kilocalorías.",
+            spoken_kcal(t.remaining_kcal.abs()),
+            consumed,
+            goal
+        )
+    } else {
+        format!(
+            "Te quedan hoy: {}. Llevas {} de {} kilocalorías.",
+            spoken_kcal(t.remaining_kcal),
+            consumed,
+            goal
+        )
+    };
+    view! {
+        <div class="kgauge" class:over=over role="img" aria-label=aria>
+            <svg viewBox="0 0 200 106" aria-hidden="true" focusable="false">
+                <path class="k-track" pathLength="100" d="M14 100 A86 86 0 0 1 186 100"/>
+                <path class="k-over" pathLength="100" d="M14 100 A86 86 0 0 1 186 100" stroke-dasharray="0 80 20 100"/>
+                <path class="k-fill" pathLength="100" d="M14 100 A86 86 0 0 1 186 100" stroke-dasharray=format!("{fill:.1} 100")/>
+                <line class="k-goal" x1="3" x2="25" y1="100" y2="100" transform=format!("rotate({goal_angle:.1} 100 100)")/>
+                <line class="k-needle" x1="6" x2="34" y1="100" y2="100" transform=format!("rotate({needle_angle:.1} 100 100)")/>
+            </svg>
+            <div class="k-text" aria-hidden="true">
+                <span class="label">{label}</span>
+                <span class="k-figure">{figure}</span>
+                <span class="unit">"kcal"</span>
+            </div>
+        </div>
+    }
+}
+
+fn macro_bar_view(
+    name: &'static str,
+    consumed_g: f64,
+    range: &bridge::MacroRangeDto,
+    status: &str,
+    note: String,
+    aria: String,
+) -> impl IntoView + use<> {
+    let consumed = fmt_number(consumed_g);
+    let fill = bar_fill_fraction(consumed_g, range.max_g) * 100.0;
+    let zone_start = bar_mark_fraction(range.min_g, range.max_g) * 100.0;
+    let zone_end = bar_mark_fraction(range.max_g, range.max_g) * 100.0;
+    let zone_width = (zone_end - zone_start).max(0.0);
+    let goal_mark = bar_mark_fraction(range.goal_g, range.max_g) * 100.0;
+    let limit_mark = zone_end;
+    view! {
+        <div class="macro" role="img" aria-label=aria>
+            <div class="m-head" aria-hidden="true">
+                <span class="m-name">{name}" "<b>{format!("{} g", consumed)}</b></span>
+                <span class="m-state">{status.to_string()}</span>
+            </div>
+            <svg class="m-bar" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                <rect class="b-track" y="2" width="100" height="6"/>
+                <rect class="b-zone" x=format!("{zone_start:.1}") y="2" width=format!("{zone_width:.1}") height="6"/>
+                <rect class="b-fill" y="2" width=format!("{fill:.1}") height="6"/>
+                <line class="b-goal" x1=format!("{goal_mark:.1}") x2=format!("{goal_mark:.1}") y1="0" y2="10"/>
+                <line class="b-limit" x1=format!("{limit_mark:.1}") x2=format!("{limit_mark:.1}") y1="0" y2="10"/>
+            </svg>
+            <div class="m-note" aria-hidden="true">{note}</div>
+        </div>
+    }
+}
+
+fn macro_bars_view(
+    ranges: &bridge::MacroRangesDto,
+    statuses: &bridge::MacroStatusesDto,
+    consumed: &bridge::NutrientsDto,
+) -> impl IntoView + use<> {
+    let protein_note = format!(
+        "Meta {} g · referencia {} g",
+        fmt_number(ranges.protein.goal_g),
+        fmt_number(ranges.protein.max_g)
+    );
+    let protein_aria = format!(
+        "Proteína: {} de {} gramos; {}. Meta {} g, referencia {} g.",
+        fmt_number(consumed.protein_g),
+        fmt_number(ranges.protein.goal_g),
+        statuses.protein,
+        fmt_number(ranges.protein.goal_g),
+        fmt_number(ranges.protein.max_g)
+    );
+    let fat_note = format!(
+        "Meta {} g · rango {} a {} g",
+        fmt_number(ranges.fat.goal_g),
+        fmt_number(ranges.fat.min_g),
+        fmt_number(ranges.fat.max_g)
+    );
+    let fat_aria = format!(
+        "Grasa: {} de {} gramos; {}. Meta {} g, rango {} a {} g.",
+        fmt_number(consumed.fat_g),
+        fmt_number(ranges.fat.goal_g),
+        statuses.fat,
+        fmt_number(ranges.fat.goal_g),
+        fmt_number(ranges.fat.min_g),
+        fmt_number(ranges.fat.max_g)
+    );
+    let carbs_note = format!(
+        "Meta {} g · rango {} a {} g",
+        fmt_number(ranges.carbs.goal_g),
+        fmt_number(ranges.carbs.min_g),
+        fmt_number(ranges.carbs.max_g)
+    );
+    let carbs_aria = format!(
+        "Carbos: {} de {} gramos; {}. Meta {} g, rango {} a {} g.",
+        fmt_number(consumed.carbs_g),
+        fmt_number(ranges.carbs.goal_g),
+        statuses.carbs,
+        fmt_number(ranges.carbs.goal_g),
+        fmt_number(ranges.carbs.min_g),
+        fmt_number(ranges.carbs.max_g)
+    );
+    view! {
+        <div class="macro-bars">
+            {macro_bar_view("Proteína", consumed.protein_g, &ranges.protein, &statuses.protein, protein_note, protein_aria)}
+            {macro_bar_view("Carbos", consumed.carbs_g, &ranges.carbs, &statuses.carbs, carbs_note, carbs_aria)}
+            {macro_bar_view("Grasa", consumed.fat_g, &ranges.fat, &statuses.fat, fat_note, fat_aria)}
+        </div>
+    }
+}
+
+fn today_macros_view(t: &TodayDto) -> AnyView {
+    if t.has_plan
+        && let (Some(ranges), Some(statuses)) = (&t.macro_ranges, &t.macro_statuses)
+    {
+        return macro_bars_view(ranges, statuses, &t.consumed).into_any();
+    }
+    macros_grams_line(&t.consumed).into_any()
 }
 
 fn refresh_today(ctx: Ctx) {
@@ -3192,23 +3334,7 @@ fn today_body(
     let variant = today_variant(t.has_api_key, t.has_plan, t.meals.len(), t.remaining_kcal);
     let goal = fmt_number(t.goal_kcal);
     let consumed = fmt_number(t.consumed.kcal);
-    let remaining = fmt_number(t.remaining_kcal);
-    let no_plan_over = t.remaining_kcal < 0.0;
-    let no_plan_label = if no_plan_over {
-        "Pasaste tu meta por"
-    } else {
-        "Te quedan hoy"
-    };
-    let no_plan_figure = if no_plan_over {
-        fmt_number(t.remaining_kcal.abs())
-    } else {
-        remaining.clone()
-    };
-    let no_plan_aria = if no_plan_over {
-        format!("Pasaste tu meta por {}", spoken_kcal(t.remaining_kcal.abs()))
-    } else {
-        format!("Te quedan hoy: {}", spoken_kcal(t.remaining_kcal))
-    };
+    let over = t.remaining_kcal < 0.0;
 
     match variant {
         TodayVariant::PrimeraVez => {
@@ -3243,10 +3369,16 @@ fn today_body(
                 .into_any()
             };
             view! {
-                <section class="balance" class:over=no_plan_over aria-label="Balance del día">
-                    <div class="label">{no_plan_label}</div>
-                    <div class="figure" role="img" aria-label=no_plan_aria><span aria-hidden="true">{no_plan_figure}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
-                    <p class="of">{if t.meals.is_empty() && !t.has_plan { format!("Meta provisional: {goal} kcal") } else { format!("Llevas {consumed} de {goal} kcal") }}</p>
+                <section class="balance" class:over=over aria-label="Balance del día">
+                    {gauge_view(&t, over)}
+                    <p class="of" style="text-align:center" aria-hidden="true">
+                        {if t.meals.is_empty() && !t.has_plan {
+                            format!("Meta provisional: {goal} kcal")
+                        } else {
+                            format!("Llevas {consumed} de {goal} kcal")
+                        }}
+                    </p>
+                    {macros_grams_line(&t.consumed)}
                 </section>
                 {(!t.meals.is_empty()).then(|| view! {
                     <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>
@@ -3263,17 +3395,16 @@ fn today_body(
                 Some(view! {
                     <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>
                     {ledger_view(ctx, &t)}
-                    {(!no_plan_over).then(|| view! {
+                    {(!over).then(|| view! {
                         <p class="ledger-foot">{next_meal_foot(t.remaining_kcal)}</p>
                     })}
                 })
             };
             view! {
-                <section class="balance" class:over=no_plan_over aria-label="Balance del día">
-                    <div class="label">{no_plan_label}</div>
-                    <div class="figure" role="img" aria-label=no_plan_aria><span aria-hidden="true">{no_plan_figure}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
-                    <p class="of">"Llevas " <b>{consumed}</b> " de " {goal.clone()} " kcal"</p>
-                    {macros_line(ctx, &t.consumed)}
+                <section class="balance" class:over=over aria-label="Balance del día">
+                    {gauge_view(&t, over)}
+                    <p class="of" style="text-align:center" aria-hidden="true">"Llevas " <b>{consumed}</b> " de " {goal.clone()} " kcal"</p>
+                    {today_macros_view(&t)}
                 </section>
                 {update_slot(ctx)}
                 {meals}
@@ -3291,10 +3422,9 @@ fn today_body(
         }
         TodayVariant::Vacio => view! {
             <section class="balance" aria-label="Balance del día">
-                <div class="label">"Te quedan hoy"</div>
-                <div class="figure" role="img" aria-label=format!("Te quedan hoy: {}", spoken_kcal(t.remaining_kcal))><span aria-hidden="true">{remaining}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
-                <p class="of">{format!("Llevas 0 de {goal} kcal")}</p>
-                {macros_line(ctx, &t.consumed)}
+                {gauge_view(&t, false)}
+                <p class="of" style="text-align:center" aria-hidden="true">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
+                {today_macros_view(&t)}
             </section>
             {update_slot(ctx)}
             <div class="empty">
@@ -3306,13 +3436,9 @@ fn today_body(
         .into_any(),
         TodayVariant::Excedido => view! {
             <section class="balance over" aria-label="Balance del día">
-                <div class="label">"Pasaste tu meta por"</div>
-                <div class="figure" role="img" aria-label=format!("Pasaste tu meta por {}", spoken_kcal(t.remaining_kcal.abs()))>
-                    <span aria-hidden="true">{fmt_number(t.remaining_kcal.abs())}</span>
-                    <span class="unit" aria-hidden="true">"kcal"</span>
-                </div>
-                <p class="of">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
-                {macros_line(ctx, &t.consumed)}
+                {gauge_view(&t, true)}
+                <p class="of" style="text-align:center" aria-hidden="true">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
+                {today_macros_view(&t)}
             </section>
             {update_slot(ctx)}
             <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>
@@ -3322,10 +3448,9 @@ fn today_body(
         .into_any(),
         TodayVariant::Normal => view! {
             <section class="balance" aria-label="Balance del día">
-                <div class="label">"Te quedan hoy"</div>
-                <div class="figure" role="img" aria-label=format!("Te quedan hoy: {}", spoken_kcal(t.remaining_kcal))><span aria-hidden="true">{remaining}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
-                <p class="of">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
-                {macros_line(ctx, &t.consumed)}
+                {gauge_view(&t, false)}
+                <p class="of" style="text-align:center" aria-hidden="true">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
+                {today_macros_view(&t)}
             </section>
             {update_slot(ctx)}
             <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>
@@ -7010,6 +7135,12 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
                     {rows.into_iter().map(|(k, v)| view! { <div><dt>{k}</dt><dd>{v}</dd></div> }).collect_view()}
                 </dl>
             })}
+            {move || ctx.overview.with(|o| o.plan.as_ref().map(|p| {
+                let kg = fmt_decimal(p.protein_reference_kg, 1);
+                let source = if p.protein_reference_is_target { "tu peso objetivo" } else { "tu peso actual" };
+                format!("Proteína calculada con {kg} kg: {source}.")
+            })).map(|msg| view! { <p class="hint">{msg}</p> })}
+            <p class="hint">"Los rangos de macros son orientativos; no reemplazan a un nutricionista."</p>
             {move || note().map(|msg| view! { <p class="hint" role="status">{msg}</p> })}
             <p class="hint">"Estimación orientativa con la fórmula Mifflin-St Jeor; no reemplaza una evaluación médica."</p>
             <h2 class="subhead">"Tu perfil y medidas"</h2>

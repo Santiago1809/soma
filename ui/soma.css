@@ -58,7 +58,7 @@ svg { display: block; }
 
 /* ---------- screen shell ---------- */
 .screen { min-height: 100dvh; padding-bottom: calc(var(--dock-h) + var(--s-4)); }
-.topbar { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); padding: var(--s-5) var(--pad) 0; }
+.topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s-2) var(--s-3); padding: var(--s-5) var(--pad) 0; }
 .topbar.sub { justify-content: flex-start; gap: var(--s-4); }
 .topbar-actions { display: flex; gap: var(--s-3); align-items: center; flex: none; }
 .brand { font-family: var(--font-display); font-weight: 700; font-size: var(--t-xl); letter-spacing: -.01em; line-height: 1.1; }
@@ -83,6 +83,35 @@ svg { display: block; }
 .balance.over .label { color: var(--text-2); }
 .macros { display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-5); margin-top: var(--s-3); font-size: var(--t-sm); color: var(--text-3); }
 .macros b { color: var(--text); font-weight: 600; }
+
+/* ---------- calorie gauge and macro bars ---------- */
+.kgauge { position: relative; max-width: 20rem; margin: 0 auto; }
+.kgauge svg { width: 100%; }
+.kgauge path { fill: none; stroke-width: 12; }
+.k-track { stroke: var(--seam); }
+.k-over { stroke: #5A2723; }
+.k-fill { stroke: var(--orange); }
+.kgauge.over .k-fill { stroke: var(--danger); }
+.k-goal { stroke: var(--danger); stroke-width: 3; }
+.kgauge.over .k-goal { stroke: var(--ground); }
+.k-needle { stroke: var(--text); stroke-width: 4; stroke-linecap: round; }
+.k-text { position: absolute; inset: auto 0 0; display: grid; justify-items: center; line-height: 1.1; }
+.k-text .label, .k-text .unit { font-size: var(--t-sm); color: var(--text-3); }
+.k-figure { font-family: var(--font-display); font-weight: 700; font-size: min(3rem, 13vw); letter-spacing: -.03em; }
+.macro-bars { display: grid; gap: var(--s-4); margin-top: var(--s-5); }
+.macro { min-width: 0; }
+.m-head { display: flex; flex-wrap: wrap; justify-content: space-between; column-gap: var(--s-3); font-size: var(--t-md); }
+.m-name { color: var(--text-2); white-space: nowrap; }
+.m-name b { color: var(--text); font-weight: 600; }
+.m-state { color: var(--text-2); font-size: var(--t-sm); align-self: center; }
+.m-bar { width: 100%; height: 12px; margin-top: var(--s-1); }
+.b-track { fill: var(--seam); }
+.b-zone { fill: #6B3315; }
+.b-fill { fill: var(--orange); }
+.b-goal, .b-limit { stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.b-goal { stroke: var(--text); }
+.b-limit { stroke: var(--text-3); stroke-dasharray: 2 2; }
+.m-note { font-size: var(--t-xs); color: var(--text-3); margin-top: 2px; }
 
 /* ---------- statement ---------- */
 .ledger-head { display: grid; grid-template-columns: 1fr auto; padding: var(--s-4) var(--pad) var(--s-2);

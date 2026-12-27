@@ -22,6 +22,59 @@ impl Nutrients {
     }
 }
 
+/// Gauge and bar scales from S52(c): gauge 0..goal x 1.25, bar 0..limit x 1.15.
+const GAUGE_SCALE_FACTOR: f64 = 1.25;
+const BAR_SCALE_FACTOR: f64 = 1.15;
+
+fn finite_positive(value: f64) -> f64 {
+    if value.is_finite() && value > 0.0 { value } else { 0.0 }
+}
+
+/// Rounds consumed grams for drawing so the bar agrees with the shown number.
+pub fn rounded_grams(value: f64) -> f64 {
+    let v = finite_positive(value).round();
+    if v.is_finite() { v } else { 0.0 }
+}
+
+/// Fill fraction (0..1) for the calorie gauge, capped at full scale.
+pub fn gauge_fill_fraction(consumed_kcal: f64, goal_kcal: f64) -> f64 {
+    let goal = finite_positive(goal_kcal);
+    let scale = goal * GAUGE_SCALE_FACTOR;
+    if scale <= 0.0 || !scale.is_finite() {
+        return 0.0;
+    }
+    (finite_positive(consumed_kcal) / scale).clamp(0.0, 1.0)
+}
+
+/// Goal mark fraction (0..1) for the calorie gauge.
+pub fn gauge_goal_fraction(goal_kcal: f64) -> f64 {
+    let goal = finite_positive(goal_kcal);
+    if goal <= 0.0 {
+        return 0.0;
+    }
+    (1.0 / GAUGE_SCALE_FACTOR).clamp(0.0, 1.0)
+}
+
+/// Fill fraction (0..1) for a macro bar; consumed can exceed the goal but not the bar.
+pub fn bar_fill_fraction(consumed_g: f64, limit_g: f64) -> f64 {
+    let limit = finite_positive(limit_g);
+    let scale = limit * BAR_SCALE_FACTOR;
+    if scale <= 0.0 || !scale.is_finite() {
+        return 0.0;
+    }
+    (rounded_grams(consumed_g) / scale).clamp(0.0, 1.0)
+}
+
+/// Fraction (0..1) for any macro bar mark (zone start/end, goal, limit).
+pub fn bar_mark_fraction(mark_g: f64, limit_g: f64) -> f64 {
+    let limit = finite_positive(limit_g);
+    let scale = limit * BAR_SCALE_FACTOR;
+    if scale <= 0.0 || !scale.is_finite() {
+        return 0.0;
+    }
+    (finite_positive(mark_g) / scale).clamp(0.0, 1.0)
+}
+
 pub fn fmt_number(n: f64) -> String {
     if !n.is_finite() {
         return "0".into();
@@ -200,14 +253,6 @@ pub fn phase_notice_copy(
             "Volvemos a ganar peso",
             format!("Bajaste más de 1 kg de tu objetivo: tu meta diaria es de {kcal} kcal."),
         ),
-    }
-}
-
-/// Daily macro line: consumed, plus the target when there is a plan.
-pub fn macro_text(consumed: f64, goal: Option<f64>) -> String {
-    match goal {
-        Some(goal) => format!("{} / {} g", fmt_number(consumed), fmt_number(goal)),
-        None => format!("{} g", fmt_number(consumed)),
     }
 }
 
@@ -4602,13 +4647,6 @@ mod tests {
                 "Bajaste más de 1 kg de tu objetivo: tu meta diaria es de 2.830 kcal.".to_string()
             )
         );
-    }
-
-    #[test]
-    fn macro_text_shows_the_target_only_with_a_plan() {
-        assert_eq!(macro_text(45.4, Some(162.0)), "45 / 162 g");
-        assert_eq!(macro_text(0.0, Some(0.0)), "0 / 0 g");
-        assert_eq!(macro_text(45.4, None), "45 g");
     }
 
     #[test]
@@ -9136,5 +9174,26 @@ mod cloud_ui_tests {
         assert_eq!(left.entries(), &["hoy", "ajustes", "nube_activa"]);
         assert_eq!(dropped, 1);
         assert!(cloud_leave_flow_stack(&NavStack::new("hoy"), &["nube"]).is_none());
+    }
+
+    #[test]
+    fn gauge_and_bar_fractions_are_safe_on_edge_inputs() {
+        assert!((gauge_fill_fraction(2530.0, 2710.0) - 0.74686).abs() < 0.0001);
+        assert_eq!(gauge_goal_fraction(2710.0), 0.8);
+        assert_eq!(gauge_fill_fraction(f64::MAX, 2710.0), 1.0);
+        assert_eq!(gauge_fill_fraction(-10.0, 2710.0), 0.0);
+        assert_eq!(gauge_fill_fraction(100.0, 0.0), 0.0);
+        assert_eq!(gauge_fill_fraction(f64::NAN, f64::INFINITY), 0.0);
+        assert_eq!(gauge_goal_fraction(0.0), 0.0);
+        assert!(gauge_fill_fraction(f64::INFINITY, 2710.0).is_finite());
+
+        assert!((bar_fill_fraction(420.0, 382.0) - 0.956).abs() < 0.001);
+        assert_eq!(bar_fill_fraction(161.6, 216.0), bar_fill_fraction(162.0, 216.0));
+        assert_eq!(bar_fill_fraction(1_000_000.0, 382.0), 1.0);
+        assert_eq!(bar_fill_fraction(100.0, 0.0), 0.0);
+        assert_eq!(bar_fill_fraction(f64::NAN, f64::NAN), 0.0);
+        assert!((bar_mark_fraction(382.0, 382.0) - 0.869565).abs() < 0.0001);
+        assert_eq!(bar_mark_fraction(12.0, 0.0), 0.0);
+        assert_eq!(bar_mark_fraction(f64::INFINITY, f64::INFINITY), 0.0);
     }
 }
