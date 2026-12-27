@@ -212,6 +212,49 @@ pub struct AdaptiveTdee {
     pub days_used: u32,
 }
 
+/// Daily grams range for one macronutrient. `min_g` is the start of the target zone
+/// (equal to the goal for protein), `goal_g` the plan target and `max_g` the end of
+/// the range (the reference for protein).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct MacroRange {
+    #[serde(default)]
+    pub min_g: f64,
+    #[serde(default)]
+    pub goal_g: f64,
+    #[serde(default)]
+    pub max_g: f64,
+}
+
+/// Macro ranges carried by `PersonalPlan`. All values are rounded to grams.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct MacroRanges {
+    #[serde(default)]
+    pub protein: MacroRange,
+    #[serde(default)]
+    pub fat: MacroRange,
+    #[serde(default)]
+    pub carbs: MacroRange,
+}
+
+/// Spanish status text for each macro at a given consumed amount.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MacroStatuses {
+    #[serde(default)]
+    pub protein: String,
+    #[serde(default)]
+    pub fat: String,
+    #[serde(default)]
+    pub carbs: String,
+}
+
+/// Reference weight and ranges computed by the single macro-rules function.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MacroPlan {
+    pub protein_reference_kg: f64,
+    pub protein_reference_is_target: bool,
+    pub ranges: MacroRanges,
+}
+
 /// Calculated personalized plan with the breakdown needed by the UI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PersonalPlan {
@@ -275,6 +318,15 @@ pub struct PersonalPlan {
     pub carbs_g: f64,
     #[serde(default)]
     pub fat_g: f64,
+    /// Reference weight used for protein: min(latest weight, target weight).
+    #[serde(default)]
+    pub protein_reference_kg: f64,
+    /// True when the protein reference weight comes from the target weight.
+    #[serde(default)]
+    pub protein_reference_is_target: bool,
+    /// Ranges around the macro targets, in grams.
+    #[serde(default)]
+    pub macro_ranges: MacroRanges,
 }
 
 /// Summary of progress across measurements ordered by date.
@@ -695,6 +747,185 @@ pub fn adaptive_tdee(
     }
 }
 
+/// Design choices for the macro rules. Fat 20-35 % is a general-population
+/// reference for adults, while the 2.4 g/kg protein reference is a sports
+/// criterion, not a National Academies recommendation.
+const PROTEIN_GOAL_G_PER_KG: f64 = 1.8;
+const PROTEIN_REFERENCE_G_PER_KG: f64 = 2.4;
+const FAT_MIN_FRACTION: f64 = 0.20;
+const FAT_MINOR_MIN_FRACTION: f64 = 0.25;
+const FAT_GOAL_FRACTION: f64 = 0.25;
+const FAT_MAX_FRACTION: f64 = 0.35;
+const CARBS_RANGE_FRACTION: f64 = 0.10;
+const KCAL_PER_G_PROTEIN: f64 = 4.0;
+const KCAL_PER_G_CARBS: f64 = 4.0;
+const KCAL_PER_G_FAT: f64 = 9.0;
+
+fn finite_non_negative(value: f64) -> f64 {
+    if value.is_finite() && value > 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+fn round_grams(value: f64) -> f64 {
+    let rounded = finite_non_negative(value).round();
+    if rounded.is_finite() {
+        rounded
+    } else {
+        0.0
+    }
+}
+
+/// Single source of macro targets, ranges and the protein reference weight.
+/// `age_years < 18` raises the fat minimum from 20 % to 25 % of calories.
+pub fn build_macro_plan(
+    age_years: u32,
+    latest_weight_kg: f64,
+    target_weight_kg: Option<f64>,
+    target_kcal: f64,
+) -> MacroPlan {
+    let latest = finite_non_negative(latest_weight_kg);
+    let target = target_weight_kg.filter(|value| value.is_finite() && *value > 0.0);
+    let reference_raw = target.map_or(latest, |value| value.min(latest));
+    let protein_reference_kg = finite_non_negative(reference_raw);
+    let protein_reference_is_target = target.is_some_and(|value| value <= latest);
+
+    let kcal = finite_non_negative(target_kcal);
+    let protein_goal = round_grams(PROTEIN_GOAL_G_PER_KG * protein_reference_kg);
+    let protein_reference = round_grams(PROTEIN_REFERENCE_G_PER_KG * protein_reference_kg);
+    let protein_range = MacroRange {
+        min_g: protein_goal,
+        goal_g: protein_goal,
+        max_g: protein_reference.max(protein_goal),
+    };
+
+    let fat_min_fraction = if age_years < 18 {
+        FAT_MINOR_MIN_FRACTION
+    } else {
+        FAT_MIN_FRACTION
+    };
+    let fat_min = round_grams(kcal * fat_min_fraction / KCAL_PER_G_FAT);
+    let fat_goal = round_grams(kcal * FAT_GOAL_FRACTION / KCAL_PER_G_FAT);
+    let fat_max = round_grams(kcal * FAT_MAX_FRACTION / KCAL_PER_G_FAT);
+    let fat_range = MacroRange {
+        min_g: fat_min.min(fat_goal),
+        goal_g: fat_goal,
+        max_g: fat_max.max(fat_goal),
+    };
+
+    let carbs_goal = round_grams(
+        (kcal - protein_goal * KCAL_PER_G_PROTEIN - fat_goal * KCAL_PER_G_FAT)
+            / KCAL_PER_G_CARBS,
+    );
+    let carbs_range = MacroRange {
+        min_g: round_grams(carbs_goal * (1.0 - CARBS_RANGE_FRACTION)).min(carbs_goal),
+        goal_g: carbs_goal,
+        max_g: round_grams(carbs_goal * (1.0 + CARBS_RANGE_FRACTION)).max(carbs_goal),
+    };
+
+    MacroPlan {
+        protein_reference_kg,
+        protein_reference_is_target,
+        ranges: MacroRanges {
+            protein: protein_range,
+            fat: fat_range,
+            carbs: carbs_range,
+        },
+    }
+}
+
+fn format_whole_grams(value: f64) -> String {
+    if !value.is_finite() || value <= 0.0 {
+        return "0".into();
+    }
+    let rounded = value.round();
+    if !rounded.is_finite() || rounded <= 0.0 {
+        return "0".into();
+    }
+    if rounded >= 9_000_000_000_000_000_000.0 {
+        return format!("{rounded:.0}");
+    }
+    let digits = (rounded as u64).to_string();
+    let mut grouped = String::new();
+    let len = digits.len();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            grouped.push('.');
+        }
+        grouped.push(ch);
+    }
+    grouped
+}
+
+fn protein_status(range: &MacroRange, consumed_g: f64) -> String {
+    let consumed = round_grams(consumed_g);
+    let goal = round_grams(range.goal_g);
+    let reference = round_grams(range.max_g).max(goal);
+    if consumed < goal {
+        format!("faltan {} g", format_whole_grams(goal - consumed))
+    } else if consumed <= reference {
+        "meta cumplida".into()
+    } else {
+        format!(
+            "{} g sobre la referencia",
+            format_whole_grams(consumed - reference)
+        )
+    }
+}
+
+fn fat_status(range: &MacroRange, consumed_g: f64) -> String {
+    let consumed = round_grams(consumed_g);
+    let goal = round_grams(range.goal_g);
+    let min = round_grams(range.min_g).min(goal);
+    let max = round_grams(range.max_g).max(goal);
+    if consumed < min {
+        format!("faltan {} g", format_whole_grams(min - consumed))
+    } else if consumed < goal {
+        format!("quedan {} g", format_whole_grams(goal - consumed))
+    } else if consumed <= max {
+        "en tu rango".into()
+    } else {
+        format!(
+            "{} g sobre tu rango",
+            format_whole_grams(consumed - max)
+        )
+    }
+}
+
+fn carbs_status(range: &MacroRange, consumed_g: f64) -> String {
+    let consumed = round_grams(consumed_g);
+    let goal = round_grams(range.goal_g);
+    let min = round_grams(range.min_g).min(goal);
+    let max = round_grams(range.max_g).max(goal);
+    if consumed < min {
+        format!("quedan {} g", format_whole_grams(goal - consumed))
+    } else if consumed <= max {
+        "en tu rango".into()
+    } else {
+        format!(
+            "{} g sobre tu rango",
+            format_whole_grams(consumed - max)
+        )
+    }
+}
+
+/// Second pure macro function: status texts from already-consumed grams.
+/// Consumed grams are rounded before comparing. Calories never affect the result.
+pub fn macro_statuses(
+    ranges: &MacroRanges,
+    protein_g: f64,
+    fat_g: f64,
+    carbs_g: f64,
+) -> MacroStatuses {
+    MacroStatuses {
+        protein: protein_status(&ranges.protein, protein_g),
+        fat: fat_status(&ranges.fat, fat_g),
+        carbs: carbs_status(&ranges.carbs, carbs_g),
+    }
+}
+
 pub fn calculate_plan(
     profile: &Profile,
     measurement: &Measurement,
@@ -896,14 +1127,15 @@ pub fn calculate_plan_with_adaptive(
         _ => None,
     };
 
-    let reference_kg = profile
-        .target_weight_kg
-        .map_or(measurement.weight_kg, |t| t.min(measurement.weight_kg));
-    let protein_g = (1.8 * reference_kg).round();
-    let fat_g = (0.25 * target_kcal / 9.0).round();
-    let carbs_g = ((target_kcal - protein_g * 4.0 - fat_g * 9.0) / 4.0)
-        .round()
-        .max(0.0);
+    let macro_plan = build_macro_plan(
+        age,
+        measurement.weight_kg,
+        profile.target_weight_kg,
+        target_kcal,
+    );
+    let protein_g = macro_plan.ranges.protein.goal_g;
+    let fat_g = macro_plan.ranges.fat.goal_g;
+    let carbs_g = macro_plan.ranges.carbs.goal_g;
 
     Ok(PersonalPlan {
         gain_phase,
@@ -912,6 +1144,9 @@ pub fn calculate_plan_with_adaptive(
         protein_g,
         carbs_g,
         fat_g,
+        protein_reference_kg: macro_plan.protein_reference_kg,
+        protein_reference_is_target: macro_plan.protein_reference_is_target,
+        macro_ranges: macro_plan.ranges,
         sex: profile.sex,
         goal: profile.goal,
         age_years: age,
@@ -2390,5 +2625,240 @@ mod tests {
         assert_eq!(old.adaptive_days, 0);
         assert_eq!(old.target_kcal, plan.target_kcal);
         assert_eq!(old.tdee_kcal, plan.tdee_kcal);
+    }
+
+    #[test]
+    fn macro_ranges_match_control_case_and_ranges() {
+        let macro_plan = build_macro_plan(30, 90.0, None, 2710.0);
+        assert_eq!(macro_plan.protein_reference_kg, 90.0);
+        assert!(!macro_plan.protein_reference_is_target);
+        assert_eq!(macro_plan.ranges.protein.goal_g, 162.0);
+        assert_eq!(macro_plan.ranges.protein.max_g, 216.0);
+        assert_eq!(macro_plan.ranges.fat.min_g, 60.0);
+        assert_eq!(macro_plan.ranges.fat.goal_g, 75.0);
+        assert_eq!(macro_plan.ranges.fat.max_g, 105.0);
+        assert_eq!(macro_plan.ranges.carbs.min_g, 312.0);
+        assert_eq!(macro_plan.ranges.carbs.goal_g, 347.0);
+        assert_eq!(macro_plan.ranges.carbs.max_g, 382.0);
+
+        // R = min(latest weight, target weight).
+        let with_target = build_macro_plan(30, 95.0, Some(90.0), 2710.0);
+        assert_eq!(with_target.protein_reference_kg, 90.0);
+        assert!(with_target.protein_reference_is_target);
+        let heavier_target = build_macro_plan(30, 82.5, Some(95.0), 2710.0);
+        assert_eq!(heavier_target.protein_reference_kg, 82.5);
+        assert!(!heavier_target.protein_reference_is_target);
+    }
+
+    #[test]
+    fn macro_statuses_cover_the_spec_cases() {
+        let ranges = build_macro_plan(30, 90.0, None, 2710.0).ranges;
+        let normal = macro_statuses(&ranges, 100.0, 50.0, 420.0);
+        assert_eq!(normal.protein, "faltan 62 g");
+        assert_eq!(normal.fat, "faltan 10 g");
+        assert_eq!(normal.carbs, "38 g sobre tu rango");
+
+        let over = macro_statuses(&ranges, 165.0, 105.0, 380.0);
+        assert_eq!(over.protein, "meta cumplida");
+        assert_eq!(over.fat, "en tu rango");
+        assert_eq!(over.carbs, "en tu rango");
+    }
+
+    #[test]
+    fn macro_status_boundaries_check_one_gram_either_side() {
+        let ranges = build_macro_plan(30, 90.0, None, 2710.0).ranges;
+
+        // Protein: goal 162, reference 216. At the reference still "meta cumplida".
+        let protein_cases = [
+            (161.0, "faltan 1 g"),
+            (162.0, "meta cumplida"),
+            (163.0, "meta cumplida"),
+            (215.0, "meta cumplida"),
+            (216.0, "meta cumplida"),
+            (217.0, "1 g sobre la referencia"),
+        ];
+        for (grams, expected) in protein_cases {
+            assert_eq!(macro_statuses(&ranges, grams, 0.0, 0.0).protein, expected, "protein {grams}");
+        }
+
+        // Fat: min 60, goal 75, max 105.
+        let fat_cases = [
+            (59.0, "faltan 1 g"),
+            (60.0, "quedan 15 g"),
+            (61.0, "quedan 14 g"),
+            (74.0, "quedan 1 g"),
+            (75.0, "en tu rango"),
+            (76.0, "en tu rango"),
+            (104.0, "en tu rango"),
+            (105.0, "en tu rango"),
+            (106.0, "1 g sobre tu rango"),
+        ];
+        for (grams, expected) in fat_cases {
+            assert_eq!(macro_statuses(&ranges, 0.0, grams, 0.0).fat, expected, "fat {grams}");
+        }
+
+        // Carbs: start 312, goal 347, end 382.
+        let carbs_cases = [
+            (310.0, "quedan 37 g"),
+            (311.0, "quedan 36 g"),
+            (312.0, "en tu rango"),
+            (313.0, "en tu rango"),
+            (347.0, "en tu rango"),
+            (381.0, "en tu rango"),
+            (382.0, "en tu rango"),
+            (383.0, "1 g sobre tu rango"),
+        ];
+        for (grams, expected) in carbs_cases {
+            assert_eq!(macro_statuses(&ranges, 0.0, 0.0, grams).carbs, expected, "carbs {grams}");
+        }
+    }
+
+    #[test]
+    fn macro_status_rounds_consumed_grams_before_comparing() {
+        let ranges = build_macro_plan(30, 90.0, None, 2710.0).ranges;
+        // 161.6 rounds to 162: meta cumplida, not "faltan 1 g".
+        assert_eq!(macro_statuses(&ranges, 161.6, 0.0, 0.0).protein, "meta cumplida");
+        assert_eq!(macro_statuses(&ranges, 161.4, 0.0, 0.0).protein, "faltan 1 g");
+        assert_eq!(macro_statuses(&ranges, 216.4, 0.0, 0.0).protein, "meta cumplida");
+        assert_eq!(macro_statuses(&ranges, 216.6, 0.0, 0.0).protein, "1 g sobre la referencia");
+
+        assert_eq!(macro_statuses(&ranges, 0.0, 59.6, 0.0).fat, "quedan 15 g");
+        assert_eq!(macro_statuses(&ranges, 0.0, 74.6, 0.0).fat, "en tu rango");
+        assert_eq!(macro_statuses(&ranges, 0.0, 105.4, 0.0).fat, "en tu rango");
+        assert_eq!(macro_statuses(&ranges, 0.0, 105.6, 0.0).fat, "1 g sobre tu rango");
+
+        assert_eq!(macro_statuses(&ranges, 0.0, 0.0, 311.4).carbs, "quedan 36 g");
+        assert_eq!(macro_statuses(&ranges, 0.0, 0.0, 382.4).carbs, "en tu rango");
+        assert_eq!(macro_statuses(&ranges, 0.0, 0.0, 382.6).carbs, "1 g sobre tu rango");
+    }
+
+    #[test]
+    fn minors_fat_minimum_is_twenty_five_percent_and_still_reads_well() {
+        let minor = build_macro_plan(17, 90.0, None, 2710.0).ranges;
+        assert_eq!(minor.fat.min_g, 75.0);
+        assert_eq!(minor.fat.goal_g, 75.0);
+        assert_eq!(minor.fat.max_g, 105.0);
+        assert_eq!(macro_statuses(&minor, 0.0, 50.0, 0.0).fat, "faltan 25 g");
+        assert_eq!(macro_statuses(&minor, 0.0, 74.0, 0.0).fat, "faltan 1 g");
+        assert_eq!(macro_statuses(&minor, 0.0, 75.0, 0.0).fat, "en tu rango");
+        assert_eq!(macro_statuses(&minor, 0.0, 105.0, 0.0).fat, "en tu rango");
+        assert_eq!(macro_statuses(&minor, 0.0, 106.0, 0.0).fat, "1 g sobre tu rango");
+
+        let adult = build_macro_plan(18, 90.0, None, 2710.0).ranges;
+        assert_eq!(adult.fat.min_g, 60.0);
+        assert_eq!(adult.fat.goal_g, 75.0);
+    }
+
+    #[test]
+    fn macro_status_does_not_change_with_calories() {
+        let ranges = build_macro_plan(30, 90.0, None, 2710.0).ranges;
+        let low_calorie = crate::domain::Nutrients {
+            kcal: 2530.0,
+            protein_g: 165.0,
+            carbs_g: 380.0,
+            fat_g: 105.0,
+        };
+        let high_calorie = crate::domain::Nutrients {
+            kcal: 9999.0,
+            ..low_calorie
+        };
+        let from_low = macro_statuses(
+            &ranges,
+            low_calorie.protein_g,
+            low_calorie.fat_g,
+            low_calorie.carbs_g,
+        );
+        let from_high = macro_statuses(
+            &ranges,
+            high_calorie.protein_g,
+            high_calorie.fat_g,
+            high_calorie.carbs_g,
+        );
+        assert_eq!(from_low, from_high);
+        assert_eq!(from_low.protein, "meta cumplida");
+        assert_eq!(from_low.fat, "en tu rango");
+        assert_eq!(from_low.carbs, "en tu rango");
+    }
+
+    #[test]
+    fn macro_rules_handle_zero_missing_and_non_finite_inputs() {
+        let zero = build_macro_plan(30, 0.0, Some(0.0), 0.0);
+        assert_eq!(zero.protein_reference_kg, 0.0);
+        assert_eq!(zero.ranges.protein.goal_g, 0.0);
+        assert_eq!(zero.ranges.fat.goal_g, 0.0);
+        assert_eq!(zero.ranges.carbs.goal_g, 0.0);
+        let statuses = macro_statuses(&zero.ranges, 0.0, 0.0, 0.0);
+        assert!(!statuses.protein.is_empty());
+        assert!(!statuses.fat.is_empty());
+        assert!(!statuses.carbs.is_empty());
+
+        let hostile = build_macro_plan(30, f64::NAN, Some(f64::INFINITY), f64::INFINITY);
+        for value in [
+            hostile.protein_reference_kg,
+            hostile.ranges.protein.min_g,
+            hostile.ranges.protein.goal_g,
+            hostile.ranges.protein.max_g,
+            hostile.ranges.fat.min_g,
+            hostile.ranges.fat.goal_g,
+            hostile.ranges.fat.max_g,
+            hostile.ranges.carbs.min_g,
+            hostile.ranges.carbs.goal_g,
+            hostile.ranges.carbs.max_g,
+        ] {
+            assert!(value.is_finite() && value >= 0.0, "{value}");
+        }
+        let negative = build_macro_plan(30, -5.0, Some(-2.0), -100.0);
+        assert_eq!(negative.ranges.protein.max_g, 0.0);
+        assert_eq!(negative.ranges.fat.max_g, 0.0);
+        assert_eq!(negative.ranges.carbs.max_g, 0.0);
+        let hostile_status = macro_statuses(&hostile.ranges, f64::NAN, f64::NAN, f64::NAN);
+        assert!(!hostile_status.protein.is_empty());
+    }
+
+    #[test]
+    fn calculate_plan_keeps_previous_macro_targets() {
+        let mut profile = valid_profile();
+        profile.goal = Goal::Lose;
+        profile.pace_kg_per_week = 0.5;
+        profile.target_weight_kg = Some(75.0);
+        let plan = calculate_plan(
+            &profile,
+            &clean_measurement("2026-01-01", 82.5),
+            "2026-01-01",
+        )
+        .unwrap();
+        let reference_kg = 75.0_f64.min(82.5);
+        let protein_g = (1.8 * reference_kg).round();
+        let fat_g = (0.25 * plan.target_kcal / 9.0).round();
+        let carbs_g = ((plan.target_kcal - protein_g * 4.0 - fat_g * 9.0) / 4.0)
+            .round()
+            .max(0.0);
+        assert_eq!(plan.protein_g, protein_g);
+        assert_eq!(plan.fat_g, fat_g);
+        assert_eq!(plan.carbs_g, carbs_g);
+        assert_eq!(plan.protein_reference_kg, reference_kg);
+        assert_eq!(plan.macro_ranges.protein.goal_g, protein_g);
+        assert_eq!(plan.macro_ranges.fat.goal_g, fat_g);
+        assert_eq!(plan.macro_ranges.carbs.goal_g, carbs_g);
+    }
+
+    #[test]
+    fn old_plan_json_without_macro_ranges_still_deserializes() {
+        let plan = calculate_plan(
+            &valid_profile(),
+            &clean_measurement("2026-01-01", 80.0),
+            "2026-01-01",
+        )
+        .unwrap();
+        let mut value = serde_json::to_value(&plan).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("protein_reference_kg");
+        object.remove("protein_reference_is_target");
+        object.remove("macro_ranges");
+        let old: PersonalPlan = serde_json::from_value(value).unwrap();
+        assert_eq!(old.protein_reference_kg, 0.0);
+        assert!(!old.protein_reference_is_target);
+        assert_eq!(old.macro_ranges, MacroRanges::default());
+        assert_eq!(old.protein_g, plan.protein_g);
     }
 }
