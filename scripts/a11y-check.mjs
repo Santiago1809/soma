@@ -497,26 +497,29 @@ function mockScript() {
         waist_to_height_ratio: 0.5257,
         waist_to_height_category: 'elevated',
         body_fat_percent: 22.4,
-        recomposition: false,
-        at_target: false,
+        gain_phase: null,
+        trend_weight_kg: 82.5,
         deficit_blocked: false,
         protein_g: 135,
         carbs_g: 221,
         fat_g: 53,
       },
       fallback_goal_kcal: 2000,
+      phase_notice: null,
     };
     if (scenario === 'recomposicion') {
       Object.assign(overview.profile, { goal: 'gain', target_weight_kg: 75 });
       Object.assign(overview.plan, {
-        goal: 'gain', recomposition: true, target_kcal: 2170, applied_daily_adjustment_kcal: -542.5,
+        goal: 'gain', gain_phase: 'recomposition', target_kcal: 2170,
+        applied_daily_adjustment_kcal: -542.5, trend_weight_kg: 82.5,
         protein_g: 135, carbs_g: 272, fat_g: 60, weeks_to_target: null,
       });
     }
     if (scenario === 'ganar-en-objetivo') {
       Object.assign(overview.profile, { goal: 'gain', target_weight_kg: 81 });
       Object.assign(overview.plan, {
-        goal: 'gain', at_target: true, target_kcal: 2710, applied_daily_adjustment_kcal: 0, weeks_to_target: 0,
+        goal: 'gain', gain_phase: 'maintain', target_kcal: 2710,
+        applied_daily_adjustment_kcal: 0, weeks_to_target: 0, trend_weight_kg: 82.5,
       });
     }
     if (scenario === 'deficit-bloqueado') {
@@ -524,6 +527,34 @@ function mockScript() {
       Object.assign(overview.plan, {
         deficit_blocked: true, target_kcal: 2710, applied_daily_adjustment_kcal: 0, weeks_to_target: null,
       });
+    }
+    if (scenario.startsWith('aviso-')) {
+      Object.assign(overview.profile, { goal: 'gain', target_weight_kg: 75 });
+      const notices = {
+        'aviso-mantener': {
+          gain_phase: 'maintain', target_kcal: 2710, applied_daily_adjustment_kcal: 0,
+          weeks_to_target: 0, deficit_blocked: false,
+        },
+        'aviso-error': {
+          gain_phase: 'maintain', target_kcal: 2710, applied_daily_adjustment_kcal: 0,
+          weeks_to_target: 0, deficit_blocked: false,
+        },
+        'aviso-recomposicion': {
+          gain_phase: 'recomposition', target_kcal: 2170, applied_daily_adjustment_kcal: -542.5,
+          weeks_to_target: null, deficit_blocked: false,
+        },
+        'aviso-recomposicion-bloqueado': {
+          gain_phase: 'recomposition', target_kcal: 2710, applied_daily_adjustment_kcal: 0,
+          weeks_to_target: null, deficit_blocked: true,
+        },
+        'aviso-ganar': {
+          gain_phase: 'surplus', target_kcal: 2830, applied_daily_adjustment_kcal: 275,
+          weeks_to_target: 10, deficit_blocked: false,
+        },
+      };
+      const config = notices[scenario] || notices['aviso-mantener'];
+      Object.assign(overview.plan, { goal: 'gain', trend_weight_kg: 82.5 }, config);
+      overview.phase_notice = config.gain_phase;
     }
     if (scenario === 'sin-plan' || scenario === 'sin-plan-excedido') {
       overview.profile = null;
@@ -971,6 +1002,11 @@ function mockScript() {
         case 'save_plan':
         case 'save_measurement':
           return overview;
+        case 'dismiss_phase_notice':
+          if (scenario === 'aviso-error') throw 'No pude guardar el aviso.';
+          overview.phase_notice = null;
+          window.__dismissPhaseCalls = (window.__dismissPhaseCalls || 0) + 1;
+          return null;
         case 'load_history':
           return historyReportFor(p.range);
         case 'load_weight_series': {
@@ -4244,6 +4280,7 @@ async function main() {
       expect(s.text.includes('Déficit diario'), 'no aparece «Déficit diario»');
       expect(!s.hip, 'cadera visible para hombre');
       expect(s.phase.startsWith('Pesas más que tu objetivo'), `texto de recomposición: ${s.phase}`);
+      expect(s.phase.includes('Usa el promedio de tus últimos 7 días.'), `texto de recomposición sin promedio: ${s.phase}`);
       await fits('Mi plan recomposición');
       await check(`Mi plan recomposición ${width}`);
       await fill('#target', '95');
@@ -4281,6 +4318,7 @@ async function main() {
       s = await planState();
       expect(!s.paceVisible && s.headline === 'Llegaste a tu objetivo: mantienes tu peso', `en objetivo: ${s.headline}`);
       expect(s.phase.startsWith('Ya llegaste a tu objetivo'), `texto en objetivo: ${s.phase}`);
+      expect(s.phase.includes('Usa el promedio de tus últimos 7 días.'), `texto en objetivo sin promedio: ${s.phase}`);
       expect(s.text.includes('Balance diario') && !s.text.includes('Superávit'), 'desglose en objetivo incorrecto');
       await fits('Mi plan en objetivo');
       await check(`Mi plan ganar en objetivo ${width}`);
@@ -4288,7 +4326,8 @@ async function main() {
       await waitH1('Ajustes');
       await clickText('Ver progreso');
       await waitH1('Progreso');
-      expect((await evaluate(`document.querySelector('main')?.textContent || ''`)).includes('dentro del margen de 2 kg'), 'Progreso no nombra el margen');
+      const progressMaintain = await evaluate(`document.querySelector('main')?.textContent || ''`);
+      expect(progressMaintain.includes('lo alcanzaste') && !progressMaintain.includes('dentro del margen de 2 kg'), 'Progreso en mantener incorrecto');
 
       await load('deficit-bloqueado');
       await waitH1('Hoy');
@@ -4305,6 +4344,63 @@ async function main() {
         console.log(`FAIL S50 plan ${width}\n     - ${issues.join('\n     - ')}`);
       } else {
         console.log(`OK   S50 plan ${width}  macros, recomposición, déficit bloqueado y cadera`);
+      }
+    }
+
+    // ---------- S51: aviso de cambio de estado al ganar músculo ----------
+    {
+      const noticeScenarios = [
+        ['aviso-mantener', 'Llegaste a tu objetivo', 'Ahora toca mantener: tu meta diaria es de 2.710 kcal.', true],
+        ['aviso-recomposicion', 'Pasaste tu objetivo por más de 2 kg', 'Tu meta baja a 2.170 kcal para volver a tu objetivo poco a poco.', true],
+        ['aviso-recomposicion-bloqueado', 'Pasaste tu objetivo por más de 2 kg', 'Por tu edad o tu peso objetivo no bajamos calorías: tu meta diaria es de 2.710 kcal.', true],
+        ['aviso-ganar', 'Volvemos a ganar peso', 'Bajaste más de 1 kg de tu objetivo: tu meta diaria es de 2.830 kcal.', true],
+        ['aviso-error', 'Llegaste a tu objetivo', 'Ahora toca mantener: tu meta diaria es de 2.710 kcal.', false],
+      ];
+      for (const width of [320, 411]) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 2, mobile: true });
+        for (const [scenario, title, body, dismisses] of noticeScenarios) {
+          const issues = [];
+          const expect = (ok, text) => { if (!ok) issues.push(text); };
+          await load(scenario);
+          await waitH1('Hoy');
+          const first = await evaluate(`(() => {
+            const cards = Array.from(document.querySelectorAll('.notice'));
+            const card = cards.find((c) => c.textContent.includes('Entendido'));
+            return {
+              title: card?.querySelector('h2')?.textContent.trim() || '',
+              body: card?.querySelector('p')?.textContent.trim() || '',
+              hasButton: !!card && card.querySelector('button')?.textContent.trim() === 'Entendido',
+              wide: document.documentElement.scrollWidth > window.innerWidth,
+            };
+          })()`);
+          expect(first.title === title, `title: ${first.title}`);
+          expect(first.body === body, `body: ${first.body}`);
+          expect(first.hasButton, 'falta el botón Entendido');
+          expect(!first.wide, 'desborde horizontal con el aviso');
+          await clickText('Entendido');
+          await sleep(200);
+          const after = await evaluate(`(() => {
+            const card = Array.from(document.querySelectorAll('.notice')).find((c) => c.textContent.includes('Entendido'));
+            return {
+              visible: !!card,
+              buttonDisabled: card?.querySelector('button')?.disabled || false,
+              dismissCalls: window.__dismissPhaseCalls || 0,
+            };
+          })()`);
+          if (dismisses) {
+            expect(!after.visible, 'el aviso sigue visible tras Entendido');
+            expect(after.dismissCalls >= 1, 'no se llamó dismiss_phase_notice');
+          } else {
+            expect(after.visible, 'el aviso desapareció aunque falló el guardado');
+            expect(!after.buttonDisabled, 'el botón quedó deshabilitado tras el fallo');
+          }
+          if (issues.length) {
+            failures.push({ name: `S51 aviso ${scenario} ${width}`, issues });
+            console.log(`FAIL S51 aviso ${scenario} ${width}\n     - ${issues.join('\n     - ')}`);
+          } else {
+            console.log(`OK   S51 aviso ${scenario} ${width}  ${dismisses ? 'Entendido oculta' : 'fallo conserva'}`);
+          }
+        }
       }
     }
 

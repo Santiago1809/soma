@@ -126,9 +126,9 @@ pub struct PersonalPlanDto {
     pub waist_to_height_category: Option<String>,
     pub body_fat_percent: Option<f64>,
     #[serde(default)]
-    pub recomposition: bool,
+    pub gain_phase: Option<String>,
     #[serde(default)]
-    pub at_target: bool,
+    pub trend_weight_kg: f64,
     #[serde(default)]
     pub deficit_blocked: bool,
     #[serde(default)]
@@ -158,6 +158,8 @@ pub struct PlanOverviewDto {
     pub progress: Option<ProgressSummaryDto>,
     pub plan: Option<PersonalPlanDto>,
     pub fallback_goal_kcal: f64,
+    #[serde(default)]
+    pub phase_notice: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -829,6 +831,12 @@ pub async fn save_measurement(
 ) -> Result<PlanOverviewDto, String> {
     let payload = payload_of(&SaveMeasurementPayload { measurement, today })?;
     invoke("save_measurement", Some(payload)).await
+}
+
+pub async fn dismiss_phase_notice() -> Result<(), String> {
+    invoke::<serde::de::IgnoredAny>("dismiss_phase_notice", None)
+        .await
+        .map(|_| ())
 }
 
 pub async fn load_history(date: &str, range: &str) -> Result<HistoryReportDto, String> {

@@ -180,6 +180,7 @@ svg { display: block; }
 .notice h2 { font-size: var(--t-lg); font-weight: 600; }
 .notice p { color: var(--text-2); margin-top: var(--s-1); }
 .notice code { font-family: var(--font-ui); color: var(--text-3); font-size: var(--t-sm); display: block; margin-top: var(--s-2); }
+.notice .notice-action { margin-top: var(--s-3); min-height: var(--tap); padding: 0 var(--s-4); font-size: var(--t-md); }
 
 /* ---------- settings / forms ---------- */
 .form { padding: var(--s-5) var(--pad) 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-5); }

@@ -23,7 +23,7 @@ use bridge::{
 };
 use dialog::{AddFoodDialog, AddFoodDialogCopy, ConfirmDialog, ConfirmDialogCopy};
 use logic::{
-    DEFICIT_BLOCKED, GainPhase, form_gain_phase, macro_text,
+    DEFICIT_BLOCKED, GainPhase, macro_text, phase_notice_copy, plan_gain_phase,
     ConfirmReason, NavStack, NavState, PopDecision, RoutineGuard, RoutinePrefs, ScreenKind,
     adaptive_basis_line, adjusted_note, append_draft_items, breakdown_rows, can_start_back, chart_layout, choose_meal_photo, confirm_can_open, first_photo,
     confirm_copy as confirm_copy_for, confirm_request_is_valid, decide_popstate, detail_macros,
@@ -827,6 +827,7 @@ struct Ctx {
     weight_range: RwSignal<String>,
     weight_seq: RwSignal<u64>,
     plan_note: RwSignal<Option<String>>,
+    phase_notice_busy: RwSignal<bool>,
     saving: RwSignal<bool>,
     landing_id: RwSignal<Option<i64>>,
     request_seq: RwSignal<u64>,
@@ -3381,6 +3382,26 @@ fn HoyView(ctx: Ctx) -> impl IntoView {
                     <div><h2>"Plan actualizado"</h2><p>{note}</p></div>
                 </div>
             })}
+            {move || ctx.overview.with(|o| {
+                let phase = o.phase_notice.as_deref().and_then(GainPhase::parse)?;
+                let blocked = o.plan.as_ref().is_some_and(|p| p.deficit_blocked);
+                let kcal = o.plan.as_ref().map(|p| p.target_kcal).unwrap_or(o.fallback_goal_kcal);
+                Some(phase_notice_copy(phase, kcal, blocked))
+            }).map(|(title, body)| view! {
+                <div class="notice" role="status">
+                    <svg aria-hidden="true" focusable="false"><use href="#i-target"></use></svg>
+                    <div>
+                        <h2>{title}</h2>
+                        <p>{body}</p>
+                        <button
+                            type="button"
+                            class="btn btn-secondary notice-action"
+                            disabled=move || ctx.phase_notice_busy.get()
+                            on:click=move |_| dismiss_phase_notice(ctx)
+                        >"Entendido"</button>
+                    </div>
+                </div>
+            })}
             {body}
             <input
                 type="file"
@@ -5477,34 +5498,72 @@ fn PhotoView(ctx: Ctx) -> AnyView {
     .into_any()
 }
 
-fn body_gain_phase(f: &BodyForm) -> Option<GainPhase> {
-    form_gain_phase(&f.goal, &f.target, &f.weight)
+fn body_gain_phase(ctx: Ctx, f: &BodyForm) -> Option<GainPhase> {
+    let (plan_phase, plan_trend) = ctx.overview.with(|o| {
+        let phase = o
+            .plan
+            .as_ref()
+            .and_then(|p| p.gain_phase.as_deref())
+            .and_then(GainPhase::parse);
+        let trend = o.plan.as_ref().map(|p| p.trend_weight_kg).unwrap_or(0.0);
+        (phase, trend)
+    });
+    let initial = ctx.body_initial.get();
+    plan_gain_phase(
+        &f.goal,
+        &f.target,
+        &f.weight,
+        initial.goal == f.goal && initial.target == f.target,
+        initial.weight == f.weight,
+        plan_phase,
+        plan_trend,
+    )
 }
 
-/// Replaces the pace selector in the two phases that ignore the chosen pace.
-fn no_pace_help(f: &BodyForm) -> Option<&'static str> {
-    match body_gain_phase(f)? {
+/// Replaces the pace selector in the two gain phases that ignore the chosen pace.
+fn no_pace_help(ctx: Ctx, f: &BodyForm) -> Option<&'static str> {
+    match body_gain_phase(ctx, f)? {
         GainPhase::Surplus => None,
-        GainPhase::AtTarget => Some(
-            "Ya llegaste a tu objetivo: por ahora mantienes tu peso. Para seguir ganando, sube tu peso objetivo.",
+        GainPhase::Maintain => Some(
+            "Ya llegaste a tu objetivo: por ahora mantienes tu peso. Para seguir ganando, sube tu peso objetivo. Usa el promedio de tus últimos 7 días.",
         ),
         GainPhase::Recomposition => Some(
-            "Pesas más que tu objetivo: sôma fija el ritmo según cuánto te falta. Para ganar peso, sube tu peso objetivo.",
+            "Pesas más que tu objetivo: sôma fija el ritmo según cuánto te falta. Para ganar peso, sube tu peso objetivo. Usa el promedio de tus últimos 7 días.",
         ),
     }
 }
 
 fn plan_card_sub(o: &PlanOverviewDto) -> String {
+    let gain_phase = o
+        .plan
+        .as_ref()
+        .and_then(|p| p.gain_phase.as_deref())
+        .and_then(GainPhase::parse);
     match (&o.profile, &o.plan) {
         (Some(_), Some(plan)) if plan.deficit_blocked => DEFICIT_BLOCKED.into(),
-        (Some(_), Some(plan)) if plan.recomposition => {
+        (Some(_), Some(_)) if gain_phase == Some(GainPhase::Recomposition) => {
             "Recomposición: bajar grasa y ganar músculo".into()
         }
-        (Some(_), Some(plan)) if plan.at_target => "Ganar músculo · objetivo alcanzado, mantienes".into(),
+        (Some(_), Some(_)) if gain_phase == Some(GainPhase::Maintain) => {
+            "Ganar músculo · objetivo alcanzado, mantienes".into()
+        }
         (Some(p), Some(_)) => plan_goal_summary(&p.goal, p.pace_kg_per_week),
         (Some(_), None) => "Falta una medición para calcular tu meta".into(),
         (None, _) => "Sin plan: meta provisional".into(),
     }
+}
+
+fn dismiss_phase_notice(ctx: Ctx) {
+    if ctx.phase_notice_busy.get_untracked() {
+        return;
+    }
+    ctx.phase_notice_busy.set(true);
+    spawn_local(async move {
+        if bridge::dismiss_phase_notice().await.is_ok() {
+            ctx.overview.update(|o| o.phase_notice = None);
+        }
+        ctx.phase_notice_busy.set(false);
+    });
 }
 
 fn voz_dialog_copy(copy: logic::VoiceDialogCopy) -> ConfirmDialogCopy {
@@ -6851,11 +6910,11 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
         if blocked {
             DEFICIT_BLOCKED.into()
         } else {
-            match body_gain_phase(&f) {
+            match body_gain_phase(ctx, &f) {
                 Some(GainPhase::Recomposition) => {
                     "Recomposición: sôma fija el ritmo para bajar grasa mientras ganas músculo".into()
                 }
-                Some(GainPhase::AtTarget) => "Llegaste a tu objetivo: mantienes tu peso".into(),
+                Some(GainPhase::Maintain) => "Llegaste a tu objetivo: mantienes tu peso".into(),
                 _ => goal_headline(&f.goal, f.pace),
             }
         }
@@ -6875,12 +6934,13 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
     let breakdown = move || {
         ctx.overview.with(|o| {
             o.plan.as_ref().map(|p| {
+                let kind = match p.gain_phase.as_deref().and_then(GainPhase::parse) {
+                    Some(GainPhase::Recomposition) => "lose",
+                    Some(GainPhase::Maintain) => "maintain",
+                    _ => p.goal.as_str(),
+                };
                 breakdown_rows(
-                    match (p.recomposition, p.at_target) {
-                        (true, _) => "lose",
-                        (_, true) => "maintain",
-                        _ => &p.goal,
-                    },
+                    kind,
                     p.bmr_kcal,
                     p.activity_factor,
                     p.tdee_formula,
@@ -7015,8 +7075,8 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
                         {seg_button(ctx, "Ganar músculo", |f| f.goal == "gain", |f| f.goal = "gain".into(), |_| false)}
                     </div>
                 </div>
-                {move || ctx.body.with(no_pace_help).map(|msg| view! { <div class="field"><p class="help gain-phase" role="status">{msg}</p></div> })}
-                <div class="field" hidden=move || ctx.body.with(|f| no_pace_help(f).is_some())>
+                {move || ctx.body.with(|f| no_pace_help(ctx, f)).map(|msg| view! { <div class="field"><p class="help gain-phase" role="status">{msg}</p></div> })}
+                <div class="field" hidden=move || ctx.body.with(|f| no_pace_help(ctx, f).is_some())>
                     <span id="pace-label" class="field-label">"¿Qué tan rápido?"</span>
                     <div class="seg seg-words" role="radiogroup" aria-labelledby="pace-label">
                         {seg_button(ctx, "Suave", |f| f.pace == 0.25, |f| f.pace = 0.25, is_maintain)}
@@ -7278,7 +7338,20 @@ fn ProgressView(ctx: Ctx) -> impl IntoView {
                 return "Crea tu plan para ver tu objetivo.".to_string();
             };
             let weeks = o.plan.as_ref().and_then(|p| p.weeks_to_target);
-            goal_progress_line(profile.target_weight_kg, latest.weight_kg, &profile.goal, weeks)
+            let gain_phase = o
+                .plan
+                .as_ref()
+                .and_then(|p| p.gain_phase.as_deref())
+                .and_then(GainPhase::parse);
+            let trend = o.plan.as_ref().map(|p| p.trend_weight_kg).unwrap_or(latest.weight_kg);
+            goal_progress_line(
+                profile.target_weight_kg,
+                latest.weight_kg,
+                &profile.goal,
+                weeks,
+                gain_phase,
+                trend,
+            )
         })
     };
     let summary = move || {
@@ -11246,6 +11319,7 @@ fn App() -> impl IntoView {
         weight_range: RwSignal::new("30".into()),
         weight_seq: RwSignal::new(0),
         plan_note: RwSignal::new(None),
+        phase_notice_busy: RwSignal::new(false),
         saving: RwSignal::new(false),
         landing_id: RwSignal::new(None),
         request_seq: RwSignal::new(0),

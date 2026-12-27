@@ -98,31 +98,109 @@ pub fn goal_headline(goal: &str, pace: f64) -> String {
     }
 }
 
-/// Kilos over a gain target that still count as reached; mirrors the core margin.
+/// Kilos over a gain target that still count as maintained; mirrors the core rule.
 pub const TARGET_MARGIN_KG: f64 = 2.0;
+const PHASE_EPS: f64 = 1e-9;
 
 /// What "Ganar músculo" means for a weight and target; mirrors the core rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GainPhase {
     Surplus,
-    AtTarget,
+    Maintain,
     Recomposition,
 }
 
-pub fn gain_phase(target: Option<f64>, weight: f64) -> GainPhase {
-    match target.map(|target| weight - target) {
-        Some(over) if over > TARGET_MARGIN_KG + 1e-6 => GainPhase::Recomposition,
-        Some(over) if over >= 0.0 => GainPhase::AtTarget,
-        _ => GainPhase::Surplus,
+impl GainPhase {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "surplus" => Some(GainPhase::Surplus),
+            "maintain" => Some(GainPhase::Maintain),
+            "recomposition" => Some(GainPhase::Recomposition),
+            _ => None,
+        }
     }
 }
 
-/// Phase of an unsaved form; `None` unless the goal is gaining muscle.
+/// Initial phase for a trend and target (no previous state), mirroring the core.
+pub fn gain_phase(target: Option<f64>, trend: f64) -> GainPhase {
+    let Some(target) = target else {
+        return GainPhase::Surplus;
+    };
+    if trend < target - PHASE_EPS {
+        GainPhase::Surplus
+    } else if trend > target + TARGET_MARGIN_KG + PHASE_EPS {
+        GainPhase::Recomposition
+    } else {
+        GainPhase::Maintain
+    }
+}
+
+/// Phase of an unsaved form using its written weight; `None` unless gaining.
+#[cfg(test)]
 pub fn form_gain_phase(goal: &str, target: &str, weight: &str) -> Option<GainPhase> {
     (goal == "gain").then(|| match parse_decimal_text(weight) {
         Some(weight) => gain_phase(parse_decimal_text(target), weight),
         None => GainPhase::Surplus,
     })
+}
+
+/// Phase shown in Mi plan: saved plan state if goal and target were not touched, otherwise
+/// the initial state previewed with the plan trend (or the written weight if it changed).
+pub fn plan_gain_phase(
+    goal: &str,
+    target: &str,
+    weight: &str,
+    goal_target_untouched: bool,
+    weight_untouched: bool,
+    plan_phase: Option<GainPhase>,
+    plan_trend: f64,
+) -> Option<GainPhase> {
+    if goal != "gain" {
+        return None;
+    }
+    if goal_target_untouched
+        && let Some(phase) = plan_phase
+    {
+        return Some(phase);
+    }
+    let trend = if weight_untouched && plan_trend.is_finite() && plan_trend > 0.0 {
+        plan_trend
+    } else {
+        match parse_decimal_text(weight) {
+            Some(weight) => weight,
+            None => return Some(GainPhase::Surplus),
+        }
+    };
+    Some(gain_phase(parse_decimal_text(target), trend))
+}
+
+/// Transition notice copy for Hoy; X is the plan target in kcal.
+pub fn phase_notice_copy(
+    notice: GainPhase,
+    target_kcal: f64,
+    deficit_blocked: bool,
+) -> (&'static str, String) {
+    let kcal = fmt_number(target_kcal);
+    match notice {
+        GainPhase::Maintain => (
+            "Llegaste a tu objetivo",
+            format!("Ahora toca mantener: tu meta diaria es de {kcal} kcal."),
+        ),
+        GainPhase::Recomposition if deficit_blocked => (
+            "Pasaste tu objetivo por más de 2 kg",
+            format!(
+                "Por tu edad o tu peso objetivo no bajamos calorías: tu meta diaria es de {kcal} kcal."
+            ),
+        ),
+        GainPhase::Recomposition => (
+            "Pasaste tu objetivo por más de 2 kg",
+            format!("Tu meta baja a {kcal} kcal para volver a tu objetivo poco a poco."),
+        ),
+        GainPhase::Surplus => (
+            "Volvemos a ganar peso",
+            format!("Bajaste más de 1 kg de tu objetivo: tu meta diaria es de {kcal} kcal."),
+        ),
+    }
 }
 
 /// Daily macro line: consumed, plus the target when there is a plan.
@@ -423,19 +501,39 @@ pub fn goal_progress_line(
     current_weight: f64,
     goal: &str,
     weeks: Option<f64>,
+    gain_phase: Option<GainPhase>,
+    trend_weight: f64,
 ) -> String {
     let Some(target) = target_weight else {
         return "Sin peso objetivo".into();
     };
-    if goal == "gain"
-        && current_weight - target >= 0.05
-        && gain_phase(Some(target), current_weight) == GainPhase::AtTarget
-    {
-        return format!(
-            "Objetivo {} kg · dentro del margen de {} kg",
-            fmt_decimal(target, 1),
-            fmt_decimal(TARGET_MARGIN_KG, 1)
-        );
+    if goal == "gain" {
+        let has_trend = trend_weight.is_finite() && trend_weight > 0.0;
+        let effective_trend = if has_trend { trend_weight } else { current_weight };
+        let base = if gain_phase == Some(GainPhase::Maintain) {
+            format!("Objetivo {} kg · lo alcanzaste", fmt_decimal(target, 1))
+        } else {
+            let remaining = (target - effective_trend).abs();
+            let base = format!(
+                "Objetivo {} kg · faltan {} kg",
+                fmt_decimal(target, 1),
+                fmt_decimal(remaining, 1)
+            );
+            match weeks {
+                Some(weeks) if weeks.is_finite() && weeks > 0.0 => {
+                    let rounded = weeks.round() as i64;
+                    let unit = if rounded == 1 { "semana" } else { "semanas" };
+                    format!("{base} (≈ {rounded} {unit})")
+                }
+                _ => base,
+            }
+        };
+        let suffix = if has_trend && (effective_trend - current_weight).abs() >= 0.05 - 1e-9 {
+            format!(" · promedio de 7 días: {} kg", fmt_decimal(effective_trend, 1))
+        } else {
+            String::new()
+        };
+        return format!("{base}{suffix}");
     }
     let remaining = match goal {
         "lose" => (current_weight - target).max(0.0),
@@ -4423,9 +4521,9 @@ mod tests {
         use GainPhase::*;
         for (target, weight, phase) in [
             ("75", "74,9", Surplus),
-            ("75", "75", AtTarget),
-            ("75", "77", AtTarget),
-            ("75,1", "77,1", AtTarget),
+            ("75", "75", Maintain),
+            ("75", "77", Maintain),
+            ("75,1", "77,1", Maintain),
             ("75", "77,1", Recomposition),
             (" 89,9 ", "112", Recomposition),
             ("", "112", Surplus),
@@ -4437,6 +4535,73 @@ mod tests {
         }
         assert_eq!(form_gain_phase("lose", "75", "90"), None);
         assert_eq!(form_gain_phase("maintain", "75", "90"), None);
+    }
+
+    #[test]
+    fn plan_gain_phase_uses_saved_state_or_previews_with_plan_trend() {
+        use GainPhase::*;
+        // Untouched goal and target follow the saved plan state.
+        assert_eq!(
+            plan_gain_phase("gain", "75", "82", true, true, Some(Recomposition), 76.0),
+            Some(Recomposition)
+        );
+        assert_eq!(
+            plan_gain_phase("gain", "75", "82", true, true, Some(Maintain), 76.0),
+            Some(Maintain)
+        );
+        // Touching the target previews the initial state with the plan trend.
+        assert_eq!(
+            plan_gain_phase("gain", "95", "82", false, true, Some(Recomposition), 76.0),
+            Some(Surplus)
+        );
+        // Changing only the weight still follows the saved plan state.
+        assert_eq!(
+            plan_gain_phase("gain", "75", "95", true, false, Some(Recomposition), 76.0),
+            Some(Recomposition)
+        );
+        // Touching the target and the weight previews with the written weight.
+        assert_eq!(
+            plan_gain_phase("gain", "75", "77,1", false, false, Some(Maintain), 76.0),
+            Some(Recomposition)
+        );
+        // No usable plan trend falls back to the written weight.
+        assert_eq!(
+            plan_gain_phase("gain", "75", "77,1", false, true, None, 0.0),
+            Some(Recomposition)
+        );
+        assert_eq!(
+            plan_gain_phase("lose", "75", "82", false, false, Some(Recomposition), 82.0),
+            None
+        );
+    }
+
+    #[test]
+    fn phase_notice_copy_uses_exact_spanish_texts() {
+        assert_eq!(
+            phase_notice_copy(GainPhase::Maintain, 2710.0, false),
+            ("Llegaste a tu objetivo", "Ahora toca mantener: tu meta diaria es de 2.710 kcal.".to_string())
+        );
+        assert_eq!(
+            phase_notice_copy(GainPhase::Recomposition, 2170.0, false),
+            (
+                "Pasaste tu objetivo por más de 2 kg",
+                "Tu meta baja a 2.170 kcal para volver a tu objetivo poco a poco.".to_string()
+            )
+        );
+        assert_eq!(
+            phase_notice_copy(GainPhase::Recomposition, 2710.0, true),
+            (
+                "Pasaste tu objetivo por más de 2 kg",
+                "Por tu edad o tu peso objetivo no bajamos calorías: tu meta diaria es de 2.710 kcal.".to_string()
+            )
+        );
+        assert_eq!(
+            phase_notice_copy(GainPhase::Surplus, 2830.0, false),
+            (
+                "Volvemos a ganar peso",
+                "Bajaste más de 1 kg de tu objetivo: tu meta diaria es de 2.830 kcal.".to_string()
+            )
+        );
     }
 
     #[test]
@@ -4633,39 +4798,60 @@ mod tests {
     #[test]
     fn progress_copy_matches_prototype() {
         assert_eq!(
-            goal_progress_line(Some(82.0), 88.7, "lose", Some(13.0)),
+            goal_progress_line(Some(82.0), 88.7, "lose", Some(13.0), None, 88.7),
             "Objetivo 82 kg · faltan 6,7 kg (≈ 13 semanas)"
         );
         assert_eq!(
-            goal_progress_line(Some(82.0), 88.7, "lose", None),
+            goal_progress_line(Some(82.0), 88.7, "lose", None, None, 88.7),
             "Objetivo 82 kg · faltan 6,7 kg"
         );
         assert_eq!(
-            goal_progress_line(Some(82.0), 82.0, "lose", Some(0.0)),
+            goal_progress_line(Some(82.0), 82.0, "lose", Some(0.0), None, 82.0),
             "Objetivo 82 kg · lo alcanzaste"
         );
-        assert_eq!(goal_progress_line(None, 88.7, "lose", None), "Sin peso objetivo");
+        assert_eq!(goal_progress_line(None, 88.7, "lose", None, None, 88.7), "Sin peso objetivo");
+        // Recomposition uses the trend for the remaining weight and never says reached.
         assert_eq!(
-            goal_progress_line(Some(90.0), 112.0, "gain", None),
-            "Objetivo 90 kg · faltan 22 kg",
-            "recomposition is not an already reached target"
+            goal_progress_line(
+                Some(90.0),
+                112.0,
+                "gain",
+                Some(24.0),
+                Some(GainPhase::Recomposition),
+                110.0
+            ),
+            "Objetivo 90 kg · faltan 20 kg (≈ 24 semanas) · promedio de 7 días: 110 kg"
         );
-        for (weight, line) in [
-            (75.0, "Objetivo 75 kg · lo alcanzaste"),
-            (76.5, "Objetivo 75 kg · dentro del margen de 2 kg"),
-            (77.0, "Objetivo 75 kg · dentro del margen de 2 kg"),
-            (77.1, "Objetivo 75 kg · faltan 2,1 kg"),
-        ] {
-            assert_eq!(goal_progress_line(Some(75.0), weight, "gain", Some(0.0)), line);
-        }
+        // Maintain says reached (with the trend suffix only when it differs ≥ 0.05 kg).
         assert_eq!(
-            goal_progress_line(Some(75.0), 70.0, "gain", Some(10.0)),
+            goal_progress_line(Some(75.0), 75.0, "gain", Some(0.0), Some(GainPhase::Maintain), 75.0),
+            "Objetivo 75 kg · lo alcanzaste"
+        );
+        assert_eq!(
+            goal_progress_line(Some(75.0), 75.0, "gain", Some(0.0), Some(GainPhase::Maintain), 75.2),
+            "Objetivo 75 kg · lo alcanzaste · promedio de 7 días: 75,2 kg"
+        );
+        // Surplus uses the trend and shows weeks.
+        assert_eq!(
+            goal_progress_line(Some(75.0), 70.0, "gain", Some(10.0), Some(GainPhase::Surplus), 70.0),
             "Objetivo 75 kg · faltan 5 kg (≈ 10 semanas)"
         );
         assert_eq!(
-            goal_progress_line(Some(75.0), 70.0, "gain", Some(1.0)),
+            goal_progress_line(Some(75.0), 70.0, "gain", Some(1.0), Some(GainPhase::Surplus), 70.0),
             "Objetivo 75 kg · faltan 5 kg (≈ 1 semana)"
         );
+        // Hysteresis: the same weight says reached in Maintain and faltan in Recomposition.
+        assert_eq!(
+            goal_progress_line(Some(75.0), 76.0, "gain", None, Some(GainPhase::Maintain), 76.0),
+            "Objetivo 75 kg · lo alcanzaste"
+        );
+        assert_eq!(
+            goal_progress_line(Some(75.0), 76.0, "gain", None, Some(GainPhase::Recomposition), 76.0),
+            "Objetivo 75 kg · faltan 1 kg"
+        );
+        // The old margin wording is gone.
+        assert!(!goal_progress_line(Some(75.0), 76.5, "gain", None, Some(GainPhase::Maintain), 76.5)
+            .contains("margen"));
 
         assert_eq!(progress_weight_label("2026-11-18"), "Cambio desde el 18 nov");
         assert_eq!(signed_weight(-2.2, 1), "−2,2 kg");
