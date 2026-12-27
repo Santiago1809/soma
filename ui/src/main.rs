@@ -3338,6 +3338,7 @@ fn today_body(
 
     match variant {
         TodayVariant::PrimeraVez => {
+            let provisional = t.meals.is_empty() && !t.has_plan;
             let notice = if t.free_ai_available {
                 view! {
                     <div class="notice" role="status">
@@ -3371,14 +3372,14 @@ fn today_body(
             view! {
                 <section class="balance" class:over=over aria-label="Balance del día">
                     {gauge_view(&t, over)}
-                    <p class="of" style="text-align:center" aria-hidden="true">
-                        {if t.meals.is_empty() && !t.has_plan {
+                    <p class="of" style="text-align:center" aria-hidden=(!provisional).then_some("true")>
+                        {if provisional {
                             format!("Meta provisional: {goal} kcal")
                         } else {
                             format!("Llevas {consumed} de {goal} kcal")
                         }}
                     </p>
-                    {macros_grams_line(&t.consumed)}
+                    {today_macros_view(&t)}
                 </section>
                 {(!t.meals.is_empty()).then(|| view! {
                     <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>

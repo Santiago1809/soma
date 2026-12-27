@@ -443,10 +443,11 @@ function mockScript() {
           macro_statuses: recomposicionMacroStatuses,
         };
       }
-      if (scenario === 's52-normal') {
+      if (scenario === 's52-normal' || scenario === 's52-sin-clave') {
         const totals = nut(2530, 100, 420, 50);
         return {
           ...base,
+          has_api_key: scenario !== 's52-sin-clave',
           goal_kcal: 2710,
           consumed: totals,
           remaining_kcal: 180,
@@ -4522,6 +4523,8 @@ async function main() {
           over: true,
         },
       };
+      // Without an AI key a planned user still sees the same gauge and bars.
+      scenarios['s52-sin-clave'] = scenarios['s52-normal'];
       const parseRgb = (value) => {
         const parts = (value.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
         return parts.length === 3 ? parts : [255, 255, 255];
