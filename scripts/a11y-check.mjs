@@ -497,9 +497,27 @@ function mockScript() {
         waist_to_height_ratio: 0.5257,
         waist_to_height_category: 'elevated',
         body_fat_percent: 22.4,
+        recomposition: false,
+        deficit_blocked: false,
+        protein_g: 135,
+        carbs_g: 221,
+        fat_g: 53,
       },
       fallback_goal_kcal: 2000,
     };
+    if (scenario === 'recomposicion') {
+      Object.assign(overview.profile, { goal: 'gain', target_weight_kg: 75 });
+      Object.assign(overview.plan, {
+        goal: 'gain', recomposition: true, target_kcal: 2170, applied_daily_adjustment_kcal: -542.5,
+        protein_g: 135, carbs_g: 272, fat_g: 60,
+      });
+    }
+    if (scenario === 'deficit-bloqueado') {
+      overview.profile.birth_date = '2010-05-15';
+      Object.assign(overview.plan, {
+        deficit_blocked: true, target_kcal: 2710, applied_daily_adjustment_kcal: 0, weeks_to_target: null,
+      });
+    }
     if (scenario === 'sin-plan' || scenario === 'sin-plan-excedido') {
       overview.profile = null;
       overview.plan = null;
@@ -2363,11 +2381,11 @@ async function main() {
         issues.push(`grupo opcional abierto/etiqueta incorrectos: ${JSON.stringify({ open: plan.detailsOpen, summary: plan.detailsSummary })}`);
       }
       if (plan.detailsText !== 'Sirven para estimar tu porcentaje de grasa. Si no las sabes, déjalas vacías.' ||
-          JSON.stringify(plan.detailFields) !== JSON.stringify(['Cuello', 'Cadera'])) {
+          JSON.stringify(plan.detailFields) !== JSON.stringify(['Cuello'])) {
         issues.push(`contenido de medidas opcionales incorrecto: ${JSON.stringify(plan)}`);
       }
       if (plan.neckHelp !== 'Mide justo debajo de la nuez, sin apretar.' ||
-          plan.hipHelp !== 'Mide la parte más ancha de los glúteos. Solo se usa en mujeres.') {
+          plan.hipHelp !== undefined) {
         issues.push(`ayudas de cuello/cadera incorrectas: ${JSON.stringify({ neck: plan.neckHelp, hip: plan.hipHelp })}`);
       }
       if (JSON.stringify(plan.visibleLabels) !== JSON.stringify(['Cintura al ombligo', 'Peso objetivo'])) {
@@ -2445,9 +2463,9 @@ async function main() {
           hipHelp: d?.querySelector('#m-hip')?.closest('.field')?.querySelector('.help')?.textContent.trim(),
         };
       })()`);
-      if (!progressOpen.open || JSON.stringify(progressOpen.labels) !== JSON.stringify(['Cuello', 'Cadera']) ||
+      if (!progressOpen.open || JSON.stringify(progressOpen.labels) !== JSON.stringify(['Cuello']) ||
           progressOpen.neckHelp !== 'Mide justo debajo de la nuez, sin apretar.' ||
-          progressOpen.hipHelp !== 'Mide la parte más ancha de los glúteos. Solo se usa en mujeres.') {
+          progressOpen.hipHelp !== undefined) {
         issues.push(`medidas opcionales en Progreso incorrectas: ${JSON.stringify(progressOpen)}`);
       }
       await overflow('Progreso');
@@ -4176,6 +4194,89 @@ async function main() {
     }
     await clickSelector('button[aria-label="Volver"]');
     await waitH1('Hoy');
+
+    // ---------- S50: metas de macros, recomposición, déficit bloqueado y cadera ----------
+    for (const width of [320, 411]) {
+      const issues = [];
+      const expect = (ok, text) => { if (!ok) issues.push(text); };
+      const fits = async (label) => {
+        const wide = await evaluate(`document.documentElement.scrollWidth > window.innerWidth`);
+        expect(!wide, `desborde horizontal en ${label}`);
+      };
+      const planState = () => evaluate(`(() => {
+        const pace = document.getElementById('pace-label')?.closest('.field');
+        return {
+          headline: document.querySelector('.balance .of')?.textContent.trim(),
+          paceVisible: !!pace && pace.getClientRects().length > 0,
+          hip: !!document.getElementById('hip'),
+          text: document.querySelector('main')?.textContent || '',
+        };
+      })()`);
+      const openPlan = async () => {
+        await openSettings();
+        await waitH1('Ajustes');
+        const settings = await evaluate(`document.querySelector('main')?.textContent || ''`);
+        await clickText('Editar mi plan');
+        await waitH1('Mi plan');
+        return settings;
+      };
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 2, mobile: true });
+
+      await load('recomposicion');
+      await waitH1('Hoy');
+      const macros = await evaluate(`document.querySelector('.macros')?.textContent || ''`);
+      expect(/Proteína \d+ \/ 135 g.*Carbos \d+ \/ 272 g.*Grasa \d+ \/ 60 g/.test(macros), `macros: ${macros}`);
+      await fits('Hoy');
+      await check(`Hoy metas de macros ${width}`);
+      let settings = await openPlan();
+      expect(settings.includes('Recomposición: bajar grasa y ganar músculo'), 'Ajustes no nombra la recomposición');
+      let s = await planState();
+      expect(!s.paceVisible, 'el ritmo sigue visible en recomposición');
+      expect(s.headline.startsWith('Recomposición: sôma fija el ritmo'), `encabezado: ${s.headline}`);
+      expect(s.text.includes('Déficit diario'), 'no aparece «Déficit diario»');
+      expect(!s.hip, 'cadera visible para hombre');
+      await fits('Mi plan recomposición');
+      await check(`Mi plan recomposición ${width}`);
+      await fill('#target', '95');
+      s = await planState();
+      expect(s.paceVisible && s.headline === 'Para ganar 0,5 kg por semana', `objetivo mayor: ${s.headline}`);
+      await fill('#target', '70,5');
+      s = await planState();
+      expect(!s.paceVisible && s.headline.startsWith('Recomposición'), `objetivo menor: ${s.headline}`);
+      await clickText('Mujer');
+      expect((await planState()).hip, 'cadera ausente para mujer');
+      await fits('Mi plan mujer');
+      await check(`Mi plan mujer ${width}`);
+      await fill('#hip', '10');
+      await clickText('Hombre');
+      expect(!(await planState()).hip, 'cadera visible al volver a hombre');
+      await clickText('Guardar plan');
+      await waitH1('Hoy');
+
+      await openSettings();
+      await waitH1('Ajustes');
+      await clickText('Ver progreso');
+      await waitH1('Progreso');
+      const progress = await evaluate(`document.querySelector('main')?.textContent || ''`);
+      expect(progress.includes('faltan 7,5 kg') && !progress.includes('lo alcanzaste'), 'Progreso da por alcanzado el objetivo');
+
+      await load('deficit-bloqueado');
+      await waitH1('Hoy');
+      settings = await openPlan();
+      expect(settings.includes('Sin déficit por tu edad o tu peso objetivo'), 'Ajustes no avisa del déficit bloqueado');
+      s = await planState();
+      expect(s.headline === 'Sin déficit por tu edad o tu peso objetivo', `bloqueado: ${s.headline}`);
+      await check(`Mi plan déficit bloqueado ${width}`);
+      await clickText('Mantener');
+      expect((await planState()).headline === 'Para mantener tu peso', 'el aviso no se actualiza al editar');
+
+      if (issues.length) {
+        failures.push({ name: `S50 plan ${width}`, issues });
+        console.log(`FAIL S50 plan ${width}\n     - ${issues.join('\n     - ')}`);
+      } else {
+        console.log(`OK   S50 plan ${width}  macros, recomposición, déficit bloqueado y cadera`);
+      }
+    }
 
     // ---------- S24: ajuste adaptativo apagado ----------
     await load('adaptive-off');

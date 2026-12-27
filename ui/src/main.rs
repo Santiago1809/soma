@@ -23,6 +23,7 @@ use bridge::{
 };
 use dialog::{AddFoodDialog, AddFoodDialogCopy, ConfirmDialog, ConfirmDialogCopy};
 use logic::{
+    DEFICIT_BLOCKED, is_recomposition, macro_text,
     ConfirmReason, NavStack, NavState, PopDecision, RoutineGuard, RoutinePrefs, ScreenKind,
     adaptive_basis_line, adjusted_note, append_draft_items, breakdown_rows, can_start_back, chart_layout, choose_meal_photo, confirm_can_open, first_photo,
     confirm_copy as confirm_copy_for, confirm_request_is_valid, decide_popstate, detail_macros,
@@ -461,13 +462,22 @@ fn validate_optional_measures(
     Ok(())
 }
 
+/// The hip field is only shown to women: otherwise keep a valid stored value, but never
+/// block saving because of a field nobody can see.
+fn hip_value(f: &BodyForm) -> Result<Option<f64>, (Field, String)> {
+    if f.sex == "female" {
+        return optional_number(&f.hip, Field::Hip);
+    }
+    Ok(parse_decimal_text(&f.hip).filter(|v| (50.0..=250.0).contains(v)))
+}
+
 fn plan_payloads(f: &BodyForm, today: &str) -> Result<(ProfileDto, MeasurementDto), (Field, String)> {
     validate_birth_date(&f.birth, today).map_err(|msg| (Field::Birth, msg.to_string()))?;
     let height = required_number(&f.height, Field::Height, "Escribe tu estatura.")?;
     let weight = required_number(&f.weight, Field::Weight, "Escribe tu peso.")?;
     let waist = optional_number(&f.waist, Field::Waist)?;
     let neck = optional_number(&f.neck, Field::Neck)?;
-    let hip = optional_number(&f.hip, Field::Hip)?;
+    let hip = hip_value(f)?;
     validate_optional_measures(waist, neck, hip)?;
     let target = optional_number(&f.target, Field::Target)?;
     let pace = if f.goal == "maintain" { 0.0 } else { f.pace };
@@ -495,7 +505,7 @@ fn measurement_payload(f: &BodyForm) -> Result<MeasurementDto, (Field, String)> 
     let weight = required_number(&f.weight, Field::Weight, "Escribe tu peso.")?;
     let waist = optional_number(&f.waist, Field::Waist)?;
     let neck = optional_number(&f.neck, Field::Neck)?;
-    let hip = optional_number(&f.hip, Field::Hip)?;
+    let hip = hip_value(f)?;
     validate_optional_measures(waist, neck, hip)?;
     Ok(MeasurementDto {
         date: f.date.trim().to_string(),
@@ -1181,6 +1191,19 @@ fn update_slot(ctx: Ctx) -> AnyView {
         }}
     }
     .into_any()
+}
+
+fn macros_line(ctx: Ctx, consumed: &bridge::NutrientsDto) -> impl IntoView + use<> {
+    let goals = ctx
+        .overview
+        .with(|o| o.plan.as_ref().map(|p| (p.protein_g, p.carbs_g, p.fat_g)));
+    view! {
+        <p class="macros">
+            <span>"Proteína " <b>{macro_text(consumed.protein_g, goals.map(|g| g.0))}</b></span>
+            <span>"Carbos " <b>{macro_text(consumed.carbs_g, goals.map(|g| g.1))}</b></span>
+            <span>"Grasa " <b>{macro_text(consumed.fat_g, goals.map(|g| g.2))}</b></span>
+        </p>
+    }
 }
 
 fn refresh_today(ctx: Ctx) {
@@ -3249,11 +3272,7 @@ fn today_body(
                     <div class="label">{no_plan_label}</div>
                     <div class="figure" role="img" aria-label=no_plan_aria><span aria-hidden="true">{no_plan_figure}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
                     <p class="of">"Llevas " <b>{consumed}</b> " de " {goal.clone()} " kcal"</p>
-                    <p class="macros">
-                        <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
-                        <span>"Carbos " <b>{format!("{} g", fmt_number(t.consumed.carbs_g))}</b></span>
-                        <span>"Grasa " <b>{format!("{} g", fmt_number(t.consumed.fat_g))}</b></span>
-                    </p>
+                    {macros_line(ctx, &t.consumed)}
                 </section>
                 {update_slot(ctx)}
                 {meals}
@@ -3274,11 +3293,7 @@ fn today_body(
                 <div class="label">"Te quedan hoy"</div>
                 <div class="figure" role="img" aria-label=format!("Te quedan hoy: {}", spoken_kcal(t.remaining_kcal))><span aria-hidden="true">{remaining}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
                 <p class="of">{format!("Llevas 0 de {goal} kcal")}</p>
-                <p class="macros">
-                    <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
-                    <span>"Carbos " <b>{format!("{} g", fmt_number(t.consumed.carbs_g))}</b></span>
-                    <span>"Grasa " <b>{format!("{} g", fmt_number(t.consumed.fat_g))}</b></span>
-                </p>
+                {macros_line(ctx, &t.consumed)}
             </section>
             {update_slot(ctx)}
             <div class="empty">
@@ -3296,11 +3311,7 @@ fn today_body(
                     <span class="unit" aria-hidden="true">"kcal"</span>
                 </div>
                 <p class="of">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
-                <p class="macros">
-                    <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
-                    <span>"Carbos " <b>{format!("{} g", fmt_number(t.consumed.carbs_g))}</b></span>
-                    <span>"Grasa " <b>{format!("{} g", fmt_number(t.consumed.fat_g))}</b></span>
-                </p>
+                {macros_line(ctx, &t.consumed)}
             </section>
             {update_slot(ctx)}
             <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>
@@ -3313,11 +3324,7 @@ fn today_body(
                 <div class="label">"Te quedan hoy"</div>
                 <div class="figure" role="img" aria-label=format!("Te quedan hoy: {}", spoken_kcal(t.remaining_kcal))><span aria-hidden="true">{remaining}</span><span class="unit" aria-hidden="true">"kcal"</span></div>
                 <p class="of">"Llevas " <b>{consumed}</b> " de " {goal} " kcal"</p>
-                <p class="macros">
-                    <span>"Proteína " <b>{format!("{} g", fmt_number(t.consumed.protein_g))}</b></span>
-                    <span>"Carbos " <b>{format!("{} g", fmt_number(t.consumed.carbs_g))}</b></span>
-                    <span>"Grasa " <b>{format!("{} g", fmt_number(t.consumed.fat_g))}</b></span>
-                </p>
+                {macros_line(ctx, &t.consumed)}
             </section>
             {update_slot(ctx)}
             <div class="ledger-head" aria-hidden="true"><span>"Comidas"</span><span>"Resta · saldo"</span></div>
@@ -5470,8 +5477,16 @@ fn PhotoView(ctx: Ctx) -> AnyView {
     .into_any()
 }
 
+fn is_recomposition_form(f: &BodyForm) -> bool {
+    is_recomposition(&f.goal, &f.target, &f.weight)
+}
+
 fn plan_card_sub(o: &PlanOverviewDto) -> String {
     match (&o.profile, &o.plan) {
+        (Some(_), Some(plan)) if plan.deficit_blocked => DEFICIT_BLOCKED.into(),
+        (Some(_), Some(plan)) if plan.recomposition => {
+            "Recomposición: bajar grasa y ganar músculo".into()
+        }
         (Some(p), Some(_)) => plan_goal_summary(&p.goal, p.pace_kg_per_week),
         (Some(_), None) => "Falta una medición para calcular tu meta".into(),
         (None, _) => "Sin plan: meta provisional".into(),
@@ -6748,7 +6763,9 @@ fn body_input(
 }
 
 fn optional_measures(ctx: Ctx, neck_id: &'static str, hip_id: &'static str) -> impl IntoView {
-    let has_values = move || ctx.body.with(|f| !f.neck.trim().is_empty() || !f.hip.trim().is_empty());
+    let has_values = move || ctx.body.with(|f| {
+        !f.neck.trim().is_empty() || (f.sex == "female" && !f.hip.trim().is_empty())
+    });
     let has_error = move || {
         ctx.body.with(|f| {
             field_error(f, Field::Neck).is_some() || field_error(f, Field::Hip).is_some()
@@ -6767,6 +6784,7 @@ fn optional_measures(ctx: Ctx, neck_id: &'static str, hip_id: &'static str) -> i
             open.set(true);
         }
     });
+    let female = Memo::new(move |_| ctx.body.with(|f| f.sex == "female"));
     let sync_open = move |ev: web_sys::Event| {
         open.set(event_target::<web_sys::Element>(&ev).has_attribute("open"));
     };
@@ -6776,7 +6794,7 @@ fn optional_measures(ctx: Ctx, neck_id: &'static str, hip_id: &'static str) -> i
             <p class="help">"Sirven para estimar tu porcentaje de grasa. Si no las sabes, déjalas vacías."</p>
             <div class="field-grid">
                 {body_input(ctx, Field::Neck, neck_id, "Cuello", "Mide justo debajo de la nuez, sin apretar.", "decimal", "cm")}
-                {body_input(ctx, Field::Hip, hip_id, "Cadera", "Mide la parte más ancha de los glúteos. Solo se usa en mujeres.", "decimal", "cm")}
+                {move || female.get().then(|| body_input(ctx, Field::Hip, hip_id, "Cadera", "Mide la parte más ancha de los glúteos.", "decimal", "cm"))}
             </div>
         </details>
     }
@@ -6811,7 +6829,18 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
     let back = move |_| request_back(ctx);
     let headline = move || {
         let f = ctx.body.get();
-        goal_headline(&f.goal, f.pace)
+        // The saved plan only speaks for the form while nothing has been edited.
+        let blocked = ctx
+            .overview
+            .with(|o| o.plan.as_ref().is_some_and(|p| p.deficit_blocked))
+            && ctx.body_initial.with(|initial| !body_form_dirty(initial, &f));
+        if blocked {
+            DEFICIT_BLOCKED.into()
+        } else if is_recomposition_form(&f) {
+            "Recomposición: sôma fija el ritmo para bajar grasa mientras ganas músculo".into()
+        } else {
+            goal_headline(&f.goal, f.pace)
+        }
     };
     let activity_change = move |ev: web_sys::Event| {
         let value = event_select_value(&ev);
@@ -6829,7 +6858,7 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
         ctx.overview.with(|o| {
             o.plan.as_ref().map(|p| {
                 breakdown_rows(
-                    &p.goal,
+                    if p.recomposition { "lose" } else { &p.goal },
                     p.bmr_kcal,
                     p.activity_factor,
                     p.tdee_formula,
@@ -6964,7 +6993,7 @@ fn PlanView(ctx: Ctx) -> impl IntoView {
                         {seg_button(ctx, "Ganar músculo", |f| f.goal == "gain", |f| f.goal = "gain".into(), |_| false)}
                     </div>
                 </div>
-                <div class="field">
+                <div class="field" hidden=move || ctx.body.with(is_recomposition_form)>
                     <span id="pace-label" class="field-label">"¿Qué tan rápido?"</span>
                     <div class="seg seg-words" role="radiogroup" aria-labelledby="pace-label">
                         {seg_button(ctx, "Suave", |f| f.pace == 0.25, |f| f.pace = 0.25, is_maintain)}
@@ -10799,8 +10828,8 @@ fn LabelReadingView(ctx: Ctx) -> impl IntoView {
             </div>
             {move || ctx.bc_error.get().map(|err| {
                 let copy = label_error_copy_for(&err.kind, &err.message);
-                let show_code = !err.message.trim().is_empty()
-                    && !(err.kind == "api" && gemini_error_overloaded(&err.message));
+                let show_code = !(err.message.trim().is_empty()
+                    || err.kind == "api" && gemini_error_overloaded(&err.message));
                 view! {
                     <div class="notice" role="alert">
                         <svg aria-hidden="true" focusable="false"><use href=copy.icon></use></svg>
@@ -13424,6 +13453,7 @@ mod nav_ui_tests {
             ("99", "", Field::Neck, "El cuello debe ser menor que la cintura."),
             ("100", "", Field::Neck, "El cuello debe ser menor que la cintura."),
         ] {
+            form.sex = "female".into();
             form.neck = neck.into();
             form.hip = hip.into();
             assert_eq!(
@@ -13436,6 +13466,15 @@ mod nav_ui_tests {
                 (field, message.to_string()),
                 "measurement neck {neck:?} hip {hip:?}"
             );
+        }
+
+        // Men never see the hip field: stored values survive, invalid ones cannot block saving.
+        form.sex = "male".into();
+        form.neck = "40".into();
+        for (hip, saved) in [("98,5", Some(98.5)), ("10", None), ("abc", None), ("", None)] {
+            form.hip = hip.into();
+            assert_eq!(plan_payloads(&form, "2026-12-18").unwrap().1.hip_cm, saved, "{hip:?}");
+            assert_eq!(measurement_payload(&form).unwrap().hip_cm, saved, "{hip:?}");
         }
     }
 #[cfg(test)]

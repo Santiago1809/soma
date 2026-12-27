@@ -250,6 +250,19 @@ pub struct PersonalPlan {
     pub waist_to_height_ratio: Option<f64>,
     pub waist_to_height_category: Option<WaistToHeightCategory>,
     pub body_fat_percent: Option<f64>,
+    /// Gain goal with a target weight below the current one: deficit instead of surplus.
+    #[serde(default)]
+    pub recomposition: bool,
+    /// A requested deficit was dropped: minor, or underweight target.
+    #[serde(default)]
+    pub deficit_blocked: bool,
+    /// Daily macro targets in grams.
+    #[serde(default)]
+    pub protein_g: f64,
+    #[serde(default)]
+    pub carbs_g: f64,
+    #[serde(default)]
+    pub fat_g: f64,
 }
 
 /// Summary of progress across measurements ordered by date.
@@ -560,11 +573,24 @@ pub fn calculate_plan_with_adaptive(
         }
     };
     let tdee = adaptive.tdee_kcal;
+    let recomposition = profile.goal == Goal::Gain
+        && profile
+            .target_weight_kg
+            .is_some_and(|target| target < measurement.weight_kg);
+    // Never cut for minors or towards an underweight target.
+    let deficit_blocked = (profile.goal == Goal::Lose || recomposition)
+        && (age < 18
+            || profile.target_weight_kg.is_some_and(|target| {
+                target / (profile.height_cm / 100.0).powi(2) < 18.5
+            }));
     let requested = match profile.goal {
+        _ if deficit_blocked => 0.0,
+        _ if recomposition => 0.2 * tdee,
         Goal::Maintain => 0.0,
         Goal::Lose | Goal::Gain => profile.pace_kg_per_week * 7700.0 / 7.0,
     };
     let raw_target = match profile.goal {
+        _ if recomposition => tdee - requested,
         Goal::Lose => tdee - requested,
         Goal::Maintain => tdee,
         Goal::Gain => tdee + requested,
@@ -583,6 +609,7 @@ pub fn calculate_plan_with_adaptive(
                 cap_applied = true;
             }
         }
+        Goal::Gain if recomposition => {}
         Goal::Gain => {
             let max_surplus = 0.20 * tdee;
             if requested > max_surplus {
@@ -593,21 +620,34 @@ pub fn calculate_plan_with_adaptive(
         Goal::Maintain => {}
     }
 
-    let safety_floor_kcal = profile.sex.safety_floor_kcal();
+    let safety_floor_kcal = if recomposition {
+        profile.sex.safety_floor_kcal().max(bmr)
+    } else {
+        profile.sex.safety_floor_kcal()
+    };
     let floor_applied = target < safety_floor_kcal;
     if floor_applied {
         target = safety_floor_kcal;
     }
     let adjusted = cap_applied || floor_applied;
     let applied_daily_adjustment_kcal = target - tdee;
-    let target_kcal = (target / 10.0).round() * 10.0;
+    let mut target_kcal = (target / 10.0).round() * 10.0;
+    if recomposition && target_kcal < safety_floor_kcal {
+        target_kcal = (safety_floor_kcal / 10.0).ceil() * 10.0;
+    }
     let effective_weekly_pace_kg = Some(match profile.goal {
+        _ if recomposition => (-applied_daily_adjustment_kcal).max(0.0) * 7.0 / 7700.0,
         Goal::Lose => (-applied_daily_adjustment_kcal).max(0.0) * 7.0 / 7700.0,
         Goal::Gain => applied_daily_adjustment_kcal.max(0.0) * 7.0 / 7700.0,
         Goal::Maintain => 0.0,
     });
     let weeks_to_target = match profile.target_weight_kg {
         None => None,
+        Some(target_weight) if recomposition => {
+            let deficit = tdee - target;
+            (deficit > 0.0)
+                .then(|| (measurement.weight_kg - target_weight) * 7700.0 / (deficit * 7.0))
+        }
         Some(target_weight) => match profile.goal {
             Goal::Maintain => {
                 if (target_weight - measurement.weight_kg).abs() < 1e-9 {
@@ -667,7 +707,21 @@ pub fn calculate_plan_with_adaptive(
         _ => None,
     };
 
+    let reference_kg = profile
+        .target_weight_kg
+        .map_or(measurement.weight_kg, |t| t.min(measurement.weight_kg));
+    let protein_g = (1.8 * reference_kg).round();
+    let fat_g = (0.25 * target_kcal / 9.0).round();
+    let carbs_g = ((target_kcal - protein_g * 4.0 - fat_g * 9.0) / 4.0)
+        .round()
+        .max(0.0);
+
     Ok(PersonalPlan {
+        recomposition,
+        deficit_blocked,
+        protein_g,
+        carbs_g,
+        fat_g,
         sex: profile.sex,
         goal: profile.goal,
         age_years: age,
@@ -1042,6 +1096,65 @@ mod tests {
         assert!(!plan.floor_applied);
         assert!((plan.effective_weekly_pace_kg.unwrap() - 0.46464772727272724).abs() < 1e-9);
         assert!((plan.weeks_to_target.unwrap() - 10.760840323803468).abs() < 1e-9);
+    }
+
+    #[test]
+    fn gain_with_lower_target_is_a_recomposition_deficit() {
+        let mut profile = valid_profile();
+        profile.birth_date = "2003-01-01".into();
+        profile.height_cm = 188.0;
+        profile.goal = Goal::Gain;
+        profile.pace_kg_per_week = 0.5;
+        profile.target_weight_kg = Some(90.0);
+        let measurement = clean_measurement("2026-01-01", 112.0);
+        let plan = calculate_plan(&profile, &measurement, "2026-01-01").unwrap();
+        assert!(plan.recomposition);
+        assert_eq!(plan.target_kcal, 2710.0);
+        assert_eq!((plan.protein_g, plan.fat_g, plan.carbs_g), (162.0, 75.0, 347.0));
+        assert!(plan.weeks_to_target.unwrap() > 0.0);
+
+        // Sedentary: 20 % off would fall under the BMR.
+        profile.activity_level = ActivityLevel::Sedentary;
+        let floored = calculate_plan(&profile, &measurement, "2026-01-01").unwrap();
+        assert!(floored.floor_applied);
+        // Rounding to 10 kcal must not land under the BMR for any weight or age.
+        for birth in ["2003-01-01", "2002-01-01", "2001-01-01", "2000-01-01"] {
+            profile.birth_date = birth.into();
+            for tenth in 0..50 {
+                let m = clean_measurement("2026-01-01", 110.0 + f64::from(tenth) / 10.0);
+                let plan = calculate_plan(&profile, &m, "2026-01-01").unwrap();
+                assert!(plan.target_kcal >= plan.bmr_kcal, "{birth} {}", m.weight_kg);
+                assert!(plan.target_kcal < plan.tdee_kcal);
+            }
+        }
+
+        // Underweight target and minors: no deficit, no surplus.
+        profile.target_weight_kg = Some(60.0);
+        let unsafe_target = calculate_plan(&profile, &measurement, "2026-01-01").unwrap();
+        assert_eq!(unsafe_target.applied_daily_adjustment_kcal, 0.0);
+        profile.target_weight_kg = Some(90.0);
+        profile.birth_date = "2010-01-01".into();
+        let minor = calculate_plan(&profile, &measurement, "2026-01-01").unwrap();
+        assert_eq!(minor.applied_daily_adjustment_kcal, 0.0);
+    }
+
+    #[test]
+    fn lose_goal_never_cuts_for_minors_or_underweight_targets() {
+        let mut profile = valid_profile();
+        profile.goal = Goal::Lose;
+        profile.pace_kg_per_week = 0.5;
+        let measurement = clean_measurement("2026-01-01", 80.0);
+
+        profile.birth_date = "2010-01-01".into();
+        let minor = calculate_plan(&profile, &measurement, "2026-01-01").unwrap();
+        assert!(minor.deficit_blocked);
+        assert_eq!(minor.applied_daily_adjustment_kcal, 0.0);
+
+        profile.birth_date = "1996-01-01".into();
+        profile.target_weight_kg = Some(55.0);
+        let underweight = calculate_plan(&profile, &measurement, "2026-01-01").unwrap();
+        assert!(underweight.deficit_blocked);
+        assert_eq!(underweight.weeks_to_target, None);
     }
 
     #[test]

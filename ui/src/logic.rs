@@ -98,6 +98,25 @@ pub fn goal_headline(goal: &str, pace: f64) -> String {
     }
 }
 
+/// Mirrors the core rule: gaining muscle with a target below the current weight.
+pub fn is_recomposition(goal: &str, target: &str, weight: &str) -> bool {
+    goal == "gain"
+        && matches!(
+            (parse_decimal_text(target), parse_decimal_text(weight)),
+            (Some(target), Some(weight)) if target < weight
+        )
+}
+
+/// Daily macro line: consumed, plus the target when there is a plan.
+pub fn macro_text(consumed: f64, goal: Option<f64>) -> String {
+    match goal {
+        Some(goal) => format!("{} / {} g", fmt_number(consumed), fmt_number(goal)),
+        None => format!("{} g", fmt_number(consumed)),
+    }
+}
+
+pub const DEFICIT_BLOCKED: &str = "Sin déficit por tu edad o tu peso objetivo";
+
 pub fn plan_goal_summary(goal: &str, pace: f64) -> String {
     match goal {
         "lose" => format!("Perder grasa · {} kg por semana", fmt_decimal(pace, 2)),
@@ -392,7 +411,6 @@ pub fn goal_progress_line(
     };
     let remaining = match goal {
         "lose" => (current_weight - target).max(0.0),
-        "gain" => (target - current_weight).max(0.0),
         _ => (target - current_weight).abs(),
     };
     if remaining < 0.05 {
@@ -4373,6 +4391,31 @@ mod tests {
     }
 
     #[test]
+    fn recomposition_needs_gain_and_a_lower_valid_target() {
+        assert!(is_recomposition("gain", "90", "112"));
+        assert!(is_recomposition("gain", " 89,9 ", "90,0"));
+        for (goal, target, weight) in [
+            ("gain", "112", "112"),
+            ("gain", "120", "112"),
+            ("gain", "", "112"),
+            ("gain", "90", ""),
+            ("gain", "abc", "112"),
+            ("gain", "-inf", "112"),
+            ("lose", "90", "112"),
+            ("maintain", "90", "112"),
+        ] {
+            assert!(!is_recomposition(goal, target, weight), "{goal} {target:?} {weight:?}");
+        }
+    }
+
+    #[test]
+    fn macro_text_shows_the_target_only_with_a_plan() {
+        assert_eq!(macro_text(45.4, Some(162.0)), "45 / 162 g");
+        assert_eq!(macro_text(0.0, Some(0.0)), "0 / 0 g");
+        assert_eq!(macro_text(45.4, None), "45 g");
+    }
+
+    #[test]
     fn adjusted_note_explains_floor_and_cap() {
         assert_eq!(adjusted_note(true, false, "lose", 1500.0), Some("Meta ajustada por seguridad al piso de 1.500 kcal.".into()));
         assert_eq!(adjusted_note(false, true, "lose", 1500.0), Some("Meta ajustada al límite de déficit del 25 % del gasto diario o 1 % del peso por semana.".into()));
@@ -4571,6 +4614,11 @@ mod tests {
             "Objetivo 82 kg · lo alcanzaste"
         );
         assert_eq!(goal_progress_line(None, 88.7, "lose", None), "Sin peso objetivo");
+        assert_eq!(
+            goal_progress_line(Some(90.0), 112.0, "gain", Some(35.6)),
+            "Objetivo 90 kg · faltan 22 kg (≈ 36 semanas)",
+            "recomposition is not an already reached target"
+        );
         assert_eq!(
             goal_progress_line(Some(75.0), 70.0, "gain", Some(10.0)),
             "Objetivo 75 kg · faltan 5 kg (≈ 10 semanas)"

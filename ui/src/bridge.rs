@@ -125,6 +125,16 @@ pub struct PersonalPlanDto {
     pub waist_to_height_ratio: Option<f64>,
     pub waist_to_height_category: Option<String>,
     pub body_fat_percent: Option<f64>,
+    #[serde(default)]
+    pub recomposition: bool,
+    #[serde(default)]
+    pub deficit_blocked: bool,
+    #[serde(default)]
+    pub protein_g: f64,
+    #[serde(default)]
+    pub carbs_g: f64,
+    #[serde(default)]
+    pub fat_g: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
