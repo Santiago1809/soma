@@ -24,7 +24,7 @@ use bridge::{
 use dialog::{AddFoodDialog, AddFoodDialogCopy, ConfirmDialog, ConfirmDialogCopy};
 use logic::{
     DEFICIT_BLOCKED, GainPhase, phase_notice_copy, plan_gain_phase,
-    bar_fill_fraction, bar_mark_fraction, gauge_fill_fraction, gauge_goal_fraction,
+    bar_fill_fraction, bar_mark_fraction, gauge_figure_size, gauge_fill_fraction, gauge_goal_fraction,
     ConfirmReason, NavStack, NavState, PopDecision, RoutineGuard, RoutinePrefs, ScreenKind,
     adaptive_basis_line, adjusted_note, append_draft_items, breakdown_rows, can_start_back, chart_layout, choose_meal_photo, confirm_can_open, first_photo,
     confirm_copy as confirm_copy_for, confirm_request_is_valid, decide_popstate, detail_macros,
@@ -1212,6 +1212,8 @@ fn gauge_view(t: &TodayDto, over: bool) -> impl IntoView + use<> {
     } else {
         fmt_number(t.remaining_kcal)
     };
+    // Drawn inside the SVG so a large system font never pushes the number over the arc.
+    let figure_size = gauge_figure_size(&figure);
     let consumed = fmt_number(t.consumed.kcal);
     let goal = fmt_number(t.goal_kcal);
     let fill = gauge_fill_fraction(t.consumed.kcal, t.goal_kcal) * 100.0;
@@ -1234,18 +1236,16 @@ fn gauge_view(t: &TodayDto, over: bool) -> impl IntoView + use<> {
     };
     view! {
         <div class="kgauge" class:over=over role="img" aria-label=aria>
+            <div class="label" aria-hidden="true">{label}</div>
             <svg viewBox="0 0 200 106" aria-hidden="true" focusable="false">
                 <path class="k-track" pathLength="100" d="M14 100 A86 86 0 0 1 186 100"/>
                 <path class="k-over" pathLength="100" d="M14 100 A86 86 0 0 1 186 100" stroke-dasharray="0 80 20 100"/>
                 <path class="k-fill" pathLength="100" d="M14 100 A86 86 0 0 1 186 100" stroke-dasharray=format!("{fill:.1} 100")/>
                 <line class="k-goal" x1="3" x2="25" y1="100" y2="100" transform=format!("rotate({goal_angle:.1} 100 100)")/>
                 <line class="k-needle" x1="6" x2="34" y1="100" y2="100" transform=format!("rotate({needle_angle:.1} 100 100)")/>
+                <text class="k-figure" x="100" y="86" font-size=format!("{figure_size:.1}")>{figure}</text>
+                <text class="unit" x="100" y="100">"kcal"</text>
             </svg>
-            <div class="k-text" aria-hidden="true">
-                <span class="label">{label}</span>
-                <span class="k-figure">{figure}</span>
-                <span class="unit">"kcal"</span>
-            </div>
         </div>
     }
 }
@@ -3486,7 +3486,7 @@ fn HoyView(ctx: Ctx) -> impl IntoView {
         <main class="screen">
             <h1 class="visually-hidden" tabindex="-1">"Hoy"</h1>
             <header class="topbar">
-                <div>
+                <div class="topbar-id">
                     <img class="brand-logo" src="img/logo.svg" alt="sôma" />
                     <div class="date">{date_label}</div>
                 </div>

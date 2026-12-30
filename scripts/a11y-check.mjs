@@ -443,14 +443,14 @@ function mockScript() {
           macro_statuses: recomposicionMacroStatuses,
         };
       }
-      if (scenario === 's52-normal' || scenario === 's52-sin-clave') {
+      if (['s52-normal', 's52-sin-clave', 's52-cuatro-cifras'].includes(scenario)) {
         const totals = nut(2530, 100, 420, 50);
         return {
           ...base,
           has_api_key: scenario !== 's52-sin-clave',
-          goal_kcal: 2710,
+          goal_kcal: scenario === 's52-cuatro-cifras' ? 5590 : 2710,
           consumed: totals,
-          remaining_kcal: 180,
+          remaining_kcal: scenario === 's52-cuatro-cifras' ? 3060 : 180,
           meals: s52Meal(totals),
           macro_ranges: s52MacroRanges,
           macro_statuses: { protein: 'faltan 62 g', fat: 'faltan 10 g', carbs: '38 g sobre tu rango' },
@@ -4525,6 +4525,10 @@ async function main() {
       };
       // Without an AI key a planned user still sees the same gauge and bars.
       scenarios['s52-sin-clave'] = scenarios['s52-normal'];
+      scenarios['s52-cuatro-cifras'] = {
+        ...scenarios['s52-normal'], figure: '3.060', subtitle: 'Llevas 2.530 de 5.590 kcal',
+        aria: ['Te quedan hoy', '3.060', '2.530', '5.590'],
+      };
       const parseRgb = (value) => {
         const parts = (value.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
         return parts.length === 3 ? parts : [255, 255, 255];
@@ -4555,15 +4559,20 @@ async function main() {
             const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
             const gauge = document.querySelector('.kgauge');
             const gaugeRect = gauge.getBoundingClientRect();
-            const kText = gauge.querySelector('.k-text');
-            const kTextRect = kText.getBoundingClientRect();
+            // Corners of the number, in gauge units, against the needle's inner radius (66).
+            const fig = gauge.querySelector('.k-figure');
+            const box = fig.getBBox();
+            const size = parseFloat(getComputedStyle(fig).fontSize);
+            const capTop = Number(fig.getAttribute('y')) - size * 0.72;
+            const figureRadius = Math.hypot(box.width / 2, 100 - capTop);
             const children = ['.label', '.k-figure', '.unit'].map((sel) => {
               const el = gauge.querySelector(sel);
               const r = el.getBoundingClientRect();
               return {
                 text: norm(el.textContent),
                 top: r.top, bottom: r.bottom, left: r.left, right: r.right,
-                clipped: el.scrollWidth > el.clientWidth + 1,
+                // scrollWidth means nothing for SVG text; figureRadius covers it.
+                clipped: el instanceof HTMLElement && el.scrollWidth > el.clientWidth + 1,
               };
             });
             const macros = Array.from(document.querySelectorAll('.macro-bars .macro')).map((m) => {
@@ -4604,12 +4613,12 @@ async function main() {
               label: norm(gauge.querySelector('.label')?.textContent),
               figure: norm(gauge.querySelector('.k-figure')?.textContent),
               unit: norm(gauge.querySelector('.unit')?.textContent),
-              textHidden: kText.getAttribute('aria-hidden') === 'true',
+              textHidden: gauge.querySelector('.label').getAttribute('aria-hidden') === 'true',
+              figureRadius,
               svgHidden: gauge.querySelector('svg')?.getAttribute('aria-hidden') === 'true' && gauge.querySelector('svg')?.getAttribute('focusable') === 'false',
               svgAttrs,
               children,
               gaugeRect: { t: gaugeRect.top, b: gaugeRect.bottom, l: gaugeRect.left, r: gaugeRect.right },
-              kTextRect: { t: kTextRect.top, b: kTextRect.bottom, l: kTextRect.left, r: kTextRect.right },
               macros,
               subtitle: norm(document.querySelector('.balance .of')?.textContent),
               subtitleHidden: document.querySelector('.balance .of')?.getAttribute('aria-hidden') === 'true',
@@ -4638,9 +4647,8 @@ async function main() {
           expect(state.subtitle === expected.subtitle, `subtítulo: ${state.subtitle}`);
           expect(state.subtitleHidden, 'subtítulo duplicado para TalkBack');
           expect(state.children.every((c) => !c.clipped), `texto del velocímetro cortado: ${JSON.stringify(state.children)}`);
-          expect(state.kTextRect.t >= state.gaugeRect.t - 1 && state.kTextRect.b <= state.gaugeRect.b + 1 && state.kTextRect.l >= state.gaugeRect.l - 1 && state.kTextRect.r <= state.gaugeRect.r + 1, `texto del velocímetro fuera del gauge: ${JSON.stringify(state.kTextRect)} en ${JSON.stringify(state.gaugeRect)}`);
           expect(state.children.every((c) => c.top >= state.gaugeRect.t - 1 && c.bottom <= state.gaugeRect.b + 1 && c.left >= state.gaugeRect.l - 1 && c.right <= state.gaugeRect.r + 1), 'texto del velocímetro fuera del gauge');
-          expect(state.children[0].bottom <= state.children[1].top + 1 && state.children[1].bottom <= state.children[2].top + 1, `texto del velocímetro solapado: ${JSON.stringify(state.children)}`);
+          expect(state.figureRadius <= 66, `la cifra toca el arco o la aguja: radio ${state.figureRadius.toFixed(1)}`);
           if (expected.over) {
             expect(state.gaugeFill === danger, `velocímetro excedido no es rojo: ${state.gaugeFill}`);
           } else {

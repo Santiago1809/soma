@@ -46,6 +46,11 @@ pub fn gauge_fill_fraction(consumed_kcal: f64, goal_kcal: f64) -> f64 {
     (finite_positive(consumed_kcal) / scale).clamp(0.0, 1.0)
 }
 
+/// Font size, in gauge units, that keeps the number inside the arc: up to "3.060" at full size.
+pub fn gauge_figure_size(figure: &str) -> f64 {
+    30.0 * 5.0 / figure.chars().count().max(5) as f64
+}
+
 /// Goal mark fraction (0..1) for the calorie gauge.
 pub fn gauge_goal_fraction(goal_kcal: f64) -> f64 {
     let goal = finite_positive(goal_kcal);
@@ -9180,6 +9185,9 @@ mod cloud_ui_tests {
     fn gauge_and_bar_fractions_are_safe_on_edge_inputs() {
         assert!((gauge_fill_fraction(2530.0, 2710.0) - 0.74686).abs() < 0.0001);
         assert_eq!(gauge_goal_fraction(2710.0), 0.8);
+        assert_eq!(gauge_figure_size(""), 30.0);
+        assert_eq!(gauge_figure_size("3.060"), 30.0);
+        assert_eq!(gauge_figure_size("12.345.678"), 15.0);
         assert_eq!(gauge_fill_fraction(f64::MAX, 2710.0), 1.0);
         assert_eq!(gauge_fill_fraction(-10.0, 2710.0), 0.0);
         assert_eq!(gauge_fill_fraction(100.0, 0.0), 0.0);
