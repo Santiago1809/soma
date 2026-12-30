@@ -777,7 +777,6 @@ async fn load_today(
             let summary = log
                 .daily_summary(&payload.date, goal_kcal)
                 .map_err(store_err)?;
-            let consumed_kcal = summary.consumed.kcal;
             let meals = meals
                 .into_iter()
                 .map(|meal| {
@@ -820,10 +819,11 @@ async fn load_today(
                 macro_ranges,
                 macro_statuses,
             };
-            let widget_summary = Some(widget::build_summary(
+            let widget_summary = Some(widget::build_summary_with_plan(
                 &payload.date,
                 goal_kcal,
-                consumed_kcal,
+                &dto.consumed,
+                overview.plan.as_ref(),
                 widget::now_unix_secs(),
             ));
             (dto, widget_summary, provider)

@@ -237,7 +237,7 @@ pub struct MacroRanges {
 }
 
 /// Spanish status text for each macro at a given consumed amount.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacroStatuses {
     #[serde(default)]
     pub protein: String,

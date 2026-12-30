@@ -1,9 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">"sôma"</string>
     <string name="main_activity_title">"sôma"</string>
     <string name="widget_label">"sôma · Balance"</string>
-    <string name="widget_description">"Tu saldo de calorías del día, sin abrir la app."</string>
+    <string name="widget_description">"Calorías restantes, velocímetro diario y barras de macros."</string>
     <string name="widget_remaining_label">"Te quedan hoy"</string>
+    <string name="widget_over_label">"Te pasaste"</string>
     <string name="widget_remaining_short">"Te quedan"</string>
     <string name="widget_unit">"kcal"</string>
     <string name="widget_empty_balance">"—"</string>
@@ -13,4 +15,13 @@
     <string name="widget_open_content_description">"Abrir sôma"</string>
     <string name="widget_balance_content_description">"Te quedan %1$s kilocalorías hoy. %2$s"</string>
     <string name="widget_stale_content_description">"Te quedan %1$s kilocalorías hoy. Llevas 0 de %2$s kilocalorías."</string>
+    <string name="widget_preview_protein_name">"Proteína"</string>
+    <string name="widget_preview_protein_grams">"100 g"</string>
+    <string name="widget_preview_protein_status">"faltan 62 g"</string>
+    <string name="widget_preview_carbs_name">"Carbos"</string>
+    <string name="widget_preview_carbs_grams">"285 g"</string>
+    <string name="widget_preview_carbs_status">"quedan 62 g"</string>
+    <string name="widget_preview_fat_name">"Grasa"</string>
+    <string name="widget_preview_fat_grams">"113 g"</string>
+    <string name="widget_preview_fat_status">"8 g sobre tu rango"</string>
 </resources>

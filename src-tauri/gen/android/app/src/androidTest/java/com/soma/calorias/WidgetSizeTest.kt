@@ -47,6 +47,8 @@ class WidgetSizeTest {
         178f to 222f,  // 2x2 on a Pixel launcher
         368f to 222f,  // 4x2 on a Pixel launcher
         250f to 240f,  // taller than 4x2
+        362f to 300f,  // 4x3 on a 394 dp phone
+        395f to 420f,  // 4x4 on a 427 dp phone
     )
 
     @Before
@@ -56,8 +58,14 @@ class WidgetSizeTest {
         backup = if (summaryFile.isFile) summaryFile.readText() else null
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         summaryFile.writeText(
-            "{\"date\":\"$today\",\"goal_kcal\":2000,\"consumed_kcal\":1135," +
-                "\"remaining_kcal\":865,\"updated_at_unix\":${System.currentTimeMillis() / 1000}}",
+            "{\"date\":\"$today\",\"goal_kcal\":2710,\"consumed_kcal\":2530," +
+                "\"remaining_kcal\":180,\"updated_at_unix\":${System.currentTimeMillis() / 1000}," +
+                "\"macro_ranges\":{\"protein\":{\"min_g\":162,\"goal_g\":162,\"max_g\":216}," +
+                "\"fat\":{\"min_g\":60,\"goal_g\":75,\"max_g\":105}," +
+                "\"carbs\":{\"min_g\":312,\"goal_g\":347,\"max_g\":382}}," +
+                "\"macro_consumed\":{\"protein_g\":100,\"fat_g\":50,\"carbs_g\":420}," +
+                "\"macro_statuses\":{\"protein\":\"faltan 62 g\",\"fat\":\"faltan 10 g\",\"carbs\":\"38 g sobre tu rango\"}," +
+                "\"zero_macro_statuses\":{\"protein\":\"faltan 162 g\",\"fat\":\"faltan 60 g\",\"carbs\":\"quedan 347 g\"}}",
         )
     }
 
@@ -223,14 +231,34 @@ class WidgetSizeTest {
     }
 
     @Test
-    fun mainSizesLayOutCleanlyAtNormalAndLargeFontScale() {
-        val expectedRootDescription =
-            "Te quedan 865 kilocalorías hoy. Llevas 1.135 de 2.000 kilocalorías."
-        val expectedBalanceDescription = "Te quedan 865 kilocalorías hoy"
-        val seenRootDescriptions = mutableSetOf<CharSequence?>()
-        val seenBalanceDescriptions = mutableSetOf<CharSequence?>()
+    fun exceededSmallSizesStateItWithTheLabelOrTheMinusSign() {
+        val json = org.json.JSONObject(summaryFile.readText())
+        json.put("consumed_kcal", 3445).put("remaining_kcal", -735)
+        summaryFile.writeText(json.toString())
+        val context = scaledContext(1f)
+        for ((widthDp, heightDp) in listOf(110f to 40f, 178f to 222f, 250f to 60f)) {
+            val root = WidgetProvider.buildViewsForSize(context, widthDp, heightDp)
+                .apply(context, FrameLayout(context))
+            val label = root.findViewById<TextView>(R.id.widget_label)
+            val labelled = label != null && label.visibility == View.VISIBLE
+            if (labelled) assertEquals("Te pasaste", label!!.text.toString())
+            assertEquals(
+                "${widthDp}x$heightDp",
+                if (labelled) "735" else "\u2212735",
+                root.findViewById<TextView>(R.id.widget_balance).text.toString(),
+            )
+        }
+    }
 
-        for (fontScale in listOf(1.0f, 2.0f)) {
+    @Test
+    fun mainSizesLayOutCleanlyAtNormalAndLargeFontScale() {
+        val expectedGaugeDescription =
+            "Te quedan hoy: 180 kilocalorías. Llevas 2.530 de 2.710 kilocalorías."
+        val expectedOpenDescription = base.getString(R.string.widget_open_content_description)
+        val seenRootDescriptions = mutableSetOf<CharSequence?>()
+        val seenGaugeDescriptions = mutableSetOf<CharSequence?>()
+
+        for (fontScale in listOf(1.0f, 1.3f, 2.0f)) {
             val context = scaledContext(fontScale)
             for ((widthDp, heightDp) in sizes) {
                 val widthPx = dpToPx(context, widthDp)
@@ -254,9 +282,10 @@ class WidgetSizeTest {
                 assertCleanLayout(context, root, widthDp, heightDp, label)
 
                 seenRootDescriptions.add(inflated.contentDescription)
-                val balance = container.findViewById<TextView>(R.id.widget_balance)
-                assertNotNull("missing balance for $label", balance)
-                seenBalanceDescriptions.add(balance.contentDescription)
+                val balanceOrGauge = container.findViewById<View>(R.id.widget_balance)
+                    ?: container.findViewById<View>(R.id.widget_gauge)
+                assertNotNull("missing balance/gauge for $label", balanceOrGauge)
+                seenGaugeDescriptions.add(balanceOrGauge!!.contentDescription)
 
                 val add = container.findViewById<View>(R.id.widget_add)
                 if (add != null && add.visibility == View.VISIBLE) {
@@ -269,8 +298,8 @@ class WidgetSizeTest {
             }
         }
 
-        assertEquals(setOf<CharSequence?>(expectedRootDescription), seenRootDescriptions)
-        assertEquals(setOf<CharSequence?>(expectedBalanceDescription), seenBalanceDescriptions)
+        assertEquals(setOf<CharSequence?>(expectedOpenDescription), seenRootDescriptions)
+        assertEquals(setOf<CharSequence?>(expectedGaugeDescription), seenGaugeDescriptions)
         assertTrue(
             "expected clickable variants with +",
             sizes.any { it.first >= 146f },

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="200dp"
+    android:height="106dp"
+    android:viewportWidth="200"
+    android:viewportHeight="106">
+    <!-- Track: 0..1.25K semicircle -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M14,100 A86,86 0 0,1 186,100"
+        android:strokeColor="#2E2E2E"
+        android:strokeWidth="12" />
+    <!-- Over-goal zone: 0.8..1.0 of arc (144..180 deg clockwise from left, x=169.58,y=49.45 to 186,100) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M169.58,49.45 A86,86 0 0,1 186,100"
+        android:strokeColor="#5A2723"
+        android:strokeWidth="12" />
+    <!-- Consumed fill: ~75.5% of arc (135.9 deg from left -> x=161.75, y=40.15) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M14,100 A86,86 0 0,1 161.75,40.15"
+        android:strokeColor="#FF5C00"
+        android:strokeWidth="12" />
+    <!-- Goal mark at 144 deg from left (r=75..97 -> (160.68,55.92) to (178.47,42.98)) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M160.68,55.92 L178.47,42.98"
+        android:strokeColor="#FF6B5E"
+        android:strokeWidth="3" />
+    <!-- Needle at 135.9 deg from left (r=66..94 -> (147.39,54.07) to (167.49,34.58)) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M147.39,54.07 L167.49,34.58"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+    <!-- "153" figure and "kcal" drawn as crisp strokes/fills for static preview -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M77,64 L81,64 L81,86 L76.5,86 L76.5,68.5 L73,70.5 L73,66.5 Z M88,64 L102,64 L102,68 L92,68 L91.5,73 C93,72 95,71.8 96.5,71.8 C100.8,71.8 103.5,74.5 103.5,78.8 C103.5,83.3 100.3,86.3 95.3,86.3 C90.8,86.3 87.8,83.8 87.3,80 L91.5,80 C92,81.8 93.4,82.6 95.3,82.6 C97.7,82.6 99.2,81.1 99.2,78.8 C99.2,76.5 97.7,75.2 95.3,75.2 C93.6,75.2 92.3,75.8 91.5,76.8 L87.8,76.2 Z M108,68.8 C108.5,65.6 111.3,63.7 115.4,63.7 C119.6,63.7 122.4,65.9 122.4,69.3 C122.4,71.7 121.1,73.4 118.9,74.2 C121.6,74.9 123.1,76.8 123.1,79.8 C123.1,83.8 119.9,86.3 115.3,86.3 C110.8,86.3 107.8,83.9 107.3,80.1 L111.5,80.1 C111.9,81.9 113.3,82.7 115.3,82.7 C117.5,82.7 118.9,81.5 118.9,79.6 C118.9,77.6 117.4,76.4 114.8,76.4 L113,76.4 L113,72.9 L114.8,72.9 C116.9,72.9 118.2,71.8 118.2,70 C118.2,68.3 117,67.3 115.2,67.3 C113.4,67.3 112.1,68.1 111.8,69.6 Z" />
+    <!-- subtle "kcal" bar hint -->
+    <path
+        android:fillColor="#A3A3A3"
+        android:pathData="M91,94 L92.4,94 L92.4,97.4 L95.2,94.6 L96.9,94.6 L94.4,97.1 L97.1,100 L95.3,100 L93.3,97.9 L92.4,98.8 L92.4,100 L91,100 Z M100.8,95.7 C99.7,95.7 99,96.4 99,97.3 C99,98.3 99.7,99 100.8,99 C101.5,99 102,98.7 102.3,98.1 L103.5,98.6 C103,99.5 102,100.1 100.7,100.1 C98.9,100.1 97.6,98.9 97.6,97.3 C97.6,95.7 98.9,94.5 100.7,94.5 C102,94.5 103,95.1 103.5,96 L102.3,96.5 C102,96 101.5,95.7 100.8,95.7 Z M106.8,94.5 C108.3,94.5 109.2,95.3 109.2,96.6 L109.2,100 L107.9,100 L107.9,99.3 C107.5,99.8 106.8,100.1 106,100.1 C104.9,100.1 104.1,99.4 104.1,98.4 C104.1,97.3 105,96.7 106.5,96.7 L107.8,96.7 L107.8,96.5 C107.8,95.9 107.4,95.6 106.6,95.6 C105.9,95.6 105.5,95.8 105.3,96.3 L104.2,95.9 C104.6,95 105.5,94.5 106.8,94.5 Z M106.3,99.1 C107.2,99.1 107.8,98.6 107.8,97.8 L107.8,97.6 L106.6,97.6 C105.8,97.6 105.4,97.9 105.4,98.4 C105.4,98.8 105.8,99.1 106.3,99.1 Z M110.8,93.6 L112.2,93.6 L112.2,100 L110.8,100 Z" />
+</vector>
