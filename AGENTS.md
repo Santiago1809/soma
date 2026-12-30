@@ -59,7 +59,7 @@ Implement directly, then write **adversarial** tests (hostile inputs, boundaries
 
 - Conventional commits (`feat:`, `fix:`, `docs:`, `chore:`…). **No `Co-Authored-By` or other AI attribution lines.**
 - Do not commit unless asked; work-unit commits are fine on the feature flow the owner approved. Never force-push.
-- Release flow (owner-authorized, run only when actually releasing): bump `version` in `src-tauri/tauri.conf.json`, commit and push, then `scripts/publish-release.sh <version> "<notes>"` (builds the debug APK for aarch64, uploads `soma-<version>.apk` + `latest.json` to GitHub release `v<version>`). Check the log's `exit=` line, `gh release view v<ver> --json assets`, `latest.json` version, and that `HEAD == origin/main`. `SOMA_RELEASE_DRY_RUN=1` is the dry run; never run the script without it unless you are releasing. The APK must keep being signed with the same debug keystore or installed phones cannot update.
+- Release flow (owner-authorized, run only when actually releasing): bump `version` in `src-tauri/tauri.conf.json`, commit and push, then `scripts/publish-release.sh <version> "<notes>"` (builds the debug APK for aarch64, uploads `soma-<version>.apk` + `latest.json` to GitHub release `v<version>`). Check the log's `exit=` line, `gh release view v<ver> --json assets`, `latest.json` version, and that `HEAD == origin/main`. `SOMA_RELEASE_DRY_RUN=1` is the dry run; never run the script without it unless you are releasing. The APK must keep being signed with the same debug keystore or installed phones cannot update. Any manual Android build needs `ANDROID_USER_HOME="$HOME/.android"`: with `XDG_CONFIG_HOME` set, Gradle otherwise creates and uses a different keystore in `~/.config/.android`.
 
 ## Working with parallel agents
 

@@ -13,6 +13,10 @@ cd "$ROOT"
 
 REPO="Santiago1809/soma"
 
+# With XDG_CONFIG_HOME set, the Android build signs with another debug keystore, and
+# installed phones reject the update. Always use the project's keystore folder.
+export ANDROID_USER_HOME="$HOME/.android"
+
 VERSION=""
 NOTES=""
 NOTES_SET=0
